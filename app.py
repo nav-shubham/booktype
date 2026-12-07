@@ -13,6 +13,7 @@ import library
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB upload cap
+db.init_db()
 
 
 def _parse_json_body() -> dict[str, Any]:
