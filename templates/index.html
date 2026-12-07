@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="sepia">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BookType — Literary Typing Practice</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Navigation (hidden/minimal in active typing mode unless hovered or paused) -->
+    <header id="top-nav" class="top-nav">
+      <div class="nav-inner">
+        <button class="brand-btn" data-nav="library" type="button" title="BookType Library">
+          <span class="brand-mark" aria-hidden="true">§</span>
+          <span class="brand-name">BookType</span>
+        </button>
+
+        <nav class="nav-links" aria-label="Primary">
+          <button class="nav-link is-active" data-nav="library" type="button">Library</button>
+          <button class="nav-link" data-nav="browse" type="button">Gutenberg &amp; Upload</button>
+          <button class="nav-link" data-nav="stats" type="button">History &amp; Stats</button>
+          <button class="nav-link" id="open-settings-global" type="button">Settings</button>
+        </nav>
+      </div>
+    </header>
+
+    <!-- Toast notification region -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <!-- VIEW: LIBRARY -->
+    <main id="view-library" class="view is-active">
+      <div class="page-container">
+        <section id="continue-section" class="continue-banner hidden">
+          <div class="continue-meta">
+            <span class="eyebrow">Continue reading</span>
+            <h1 id="continue-title" class="continue-title"></h1>
+            <p id="continue-subtitle" class="continue-subtitle"></p>
+            <div class="progress-track">
+              <div id="continue-progress-fill" class="progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+          <div class="continue-actions">
+            <button id="continue-btn" class="btn btn-primary btn-lg" type="button">Continue typing</button>
+          </div>
+        </section>
+
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Your Library</h2>
+            <p class="section-desc">Pick a book to type chapter by chapter. Progress saves locally on every pause and keystroke.</p>
+          </div>
+          <div class="section-actions">
+            <button id="btn-seed-classics" class="btn btn-ghost hidden" type="button">Load Starter Classics</button>
+            <button class="btn btn-secondary" data-nav="browse" type="button">+ Add Book</button>
+          </div>
+        </div>
+
+        <div id="library-grid" class="book-grid"></div>
+        <div id="library-empty" class="empty-state hidden">
+          <p>No books in your library yet.</p>
+          <div class="empty-actions">
+            <button id="btn-seed-empty" class="btn btn-primary" type="button">Download 5 Starter Classics</button>
+            <button class="btn btn-secondary" data-nav="browse" type="button">Search Gutenberg or Upload</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- VIEW: BROWSE GUTENDEX & UPLOAD -->
+    <main id="view-browse" class="view">
+      <div class="page-container">
+        <div class="browse-layout">
+          <section class="panel upload-panel">
+            <h2 class="panel-title">Upload Your Own Book</h2>
+            <p class="panel-desc">Import a local <code>.txt</code> or <code>.epub</code> file. Headers, wrapping, and chapters are cleaned automatically.</p>
+            <form id="upload-form" class="upload-form">
+              <label class="file-drop" id="file-drop-zone" for="upload-file">
+                <input id="upload-file" name="file" type="file" accept=".txt,.epub" required />
+                <span class="file-drop-title" id="file-drop-label">Choose a .txt or .epub file, or drop it here</span>
+                <span class="file-drop-hint">Processed locally on your machine</span>
+              </label>
+              <div class="form-row">
+                <label class="field">
+                  <span>Title (optional)</span>
+                  <input id="upload-title" name="title" type="text" placeholder="Auto-detected from file" />
+                </label>
+                <label class="field">
+                  <span>Author (optional)</span>
+                  <input id="upload-author" name="author" type="text" placeholder="Auto-detected or Local Upload" />
+                </label>
+              </div>
+              <div class="form-actions">
+                <button id="upload-submit" class="btn btn-primary" type="submit">Import Book</button>
+                <span id="upload-status" class="status-inline"></span>
+              </div>
+            </form>
+          </section>
+
+          <section class="panel gutendex-panel">
+            <div class="gutendex-header">
+              <div>
+                <h2 class="panel-title">Project Gutenberg Catalog</h2>
+                <p class="panel-desc">Browse popular public-domain books or search by title and author via Gutendex.</p>
+              </div>
+              <form id="gutendex-search-form" class="search-bar">
+                <input id="gutendex-query" type="search" placeholder="Search title or author (e.g. Austen, Verne)..." />
+                <button class="btn btn-primary" type="submit">Search</button>
+                <button id="gutendex-popular-btn" class="btn btn-ghost" type="button">Popular</button>
+              </form>
+            </div>
+
+            <div id="gutendex-error" class="error-banner hidden">
+              <span id="gutendex-error-msg"></span>
+              <button id="gutendex-retry-btn" class="btn btn-secondary btn-sm" type="button">Retry</button>
+            </div>
+
+            <div id="gutendex-loading" class="loading-row hidden">Loading catalog from Gutendex…</div>
+            <div id="gutendex-results" class="gutendex-list"></div>
+
+            <div id="gutendex-pagination" class="pagination-row hidden">
+              <button id="gutendex-prev" class="btn btn-ghost btn-sm" type="button">← Previous</button>
+              <span id="gutendex-page-label" class="page-label">Page 1</span>
+              <button id="gutendex-next" class="btn btn-ghost btn-sm" type="button">Next →</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <!-- VIEW: READER / TYPING STUDIO -->
+    <main id="view-reader" class="view view-reader">
+      <!-- Chapter Sidebar -->
+      <aside id="chapter-sidebar" class="chapter-sidebar" aria-label="Chapters">
+        <div class="sidebar-header">
+          <div>
+            <div id="sidebar-book-title" class="sidebar-book-title"></div>
+            <div id="sidebar-book-author" class="sidebar-book-author"></div>
+          </div>
+          <button id="close-sidebar-btn" class="icon-btn" type="button" title="Close chapters">✕</button>
+        </div>
+        <div id="chapter-list" class="chapter-list"></div>
+      </aside>
+
+      <div class="reader-main">
+        <!-- Subtle Top Status Bar -->
+        <div class="reader-topbar">
+          <div class="reader-left">
+            <button id="toggle-chapters-btn" class="btn btn-ghost btn-sm" type="button" title="Chapters">☰ Chapters</button>
+            <div class="reader-breadcrumb">
+              <span id="reader-book-label" class="reader-book-label"></span>
+              <span class="sep">·</span>
+              <span id="reader-chapter-label" class="reader-chapter-label"></span>
+            </div>
+          </div>
+
+          <div class="reader-metrics" aria-live="off">
+            <div class="metric"><span class="metric-val" id="live-wpm">0</span><span class="metric-lbl">WPM</span></div>
+            <div class="metric"><span class="metric-val" id="live-raw-wpm">0</span><span class="metric-lbl">Raw</span></div>
+            <div class="metric"><span class="metric-val" id="live-accuracy">100%</span><span class="metric-lbl">Acc</span></div>
+            <div class="metric"><span class="metric-val" id="live-errors">0</span><span class="metric-lbl">Err</span></div>
+            <div class="metric"><span class="metric-val" id="live-time">0:00</span><span class="metric-lbl">Time</span></div>
+          </div>
+
+          <div class="reader-right">
+            <span id="idle-badge" class="idle-badge hidden">Paused (idle)</span>
+            <button id="reader-pause-btn" class="btn btn-ghost btn-sm" type="button" title="Pause menu (Esc)">Esc · Menu</button>
+          </div>
+        </div>
+
+        <!-- Chapter Progress Hairline -->
+        <div class="chapter-progress-bar">
+          <div id="chapter-progress-fill" class="chapter-progress-fill" style="width: 0%"></div>
+        </div>
+
+        <!-- Typing Stage -->
+        <div id="typing-stage" class="typing-stage" tabindex="-1">
+          <textarea
+            id="typing-input"
+            class="typing-hidden-input"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="off"
+            spellcheck="false"
+            aria-label="Typing capture input"
+          ></textarea>
+
+          <div id="typing-column" class="typing-column">
+            <div id="focus-hint" class="focus-hint hidden">Click anywhere or press any key to focus and resume typing</div>
+            <div id="text-viewport" class="text-viewport"></div>
+          </div>
+        </div>
+
+        <!-- Quiet bottom hint bar -->
+        <div class="reader-footer">
+          <span id="chapter-progress-text">0% of chapter</span>
+          <span class="footer-keys">
+            <kbd>Enter</kbd> paragraph break · <kbd>Ctrl</kbd>+<kbd>Backspace</kbd> delete word · <kbd>Esc</kbd> menu
+          </span>
+        </div>
+      </div>
+    </main>
+
+    <!-- VIEW: HISTORY & STATS -->
+    <main id="view-stats" class="view">
+      <div class="page-container">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Practice History &amp; Key Insights</h2>
+            <p class="section-desc">Track your WPM, accuracy trends, daily streaks, and troublesome keys.</p>
+          </div>
+          <div class="section-actions">
+            <button id="export-data-btn" class="btn btn-secondary" type="button">Export JSON</button>
+            <label class="btn btn-secondary import-label" for="import-data-file">
+              Import JSON
+              <input id="import-data-file" type="file" accept=".json,application/json" hidden />
+            </label>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Current Streak</span>
+            <strong class="kpi-value" id="stat-streak">0 days</strong>
+            <span class="kpi-sub" id="stat-longest-streak">Best: 0 days</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Average Net WPM</span>
+            <strong class="kpi-value" id="stat-avg-wpm">0</strong>
+            <span class="kpi-sub" id="stat-best-wpm">Best: 0 WPM</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Average Accuracy</span>
+            <strong class="kpi-value" id="stat-avg-acc">100%</strong>
+            <span class="kpi-sub" id="stat-total-chars">0 chars typed</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Total Active Time</span>
+            <strong class="kpi-value" id="stat-total-time">0m</strong>
+            <span class="kpi-sub" id="stat-total-sessions">0 sessions</span>
+          </div>
+        </div>
+
+        <div class="charts-grid">
+          <section class="panel chart-panel">
+            <h3 class="panel-title">WPM &amp; Accuracy Over Sessions</h3>
+            <div id="chart-wpm-acc" class="chart-box"></div>
+          </section>
+          <section class="panel chart-panel">
+            <h3 class="panel-title">Daily Practice Minutes</h3>
+            <div id="chart-daily" class="chart-box"></div>
+          </section>
+        </div>
+
+        <section class="panel heatmap-panel">
+          <div class="heatmap-header">
+            <div>
+              <h3 class="panel-title">Keyboard Error Heatmap</h3>
+              <p class="panel-desc">Error rate per expected key across all your sessions.</p>
+            </div>
+            <div class="heatmap-legend">
+              <span>Low errors</span>
+              <span class="legend-swatch swatch-0"></span>
+              <span class="legend-swatch swatch-1"></span>
+              <span class="legend-swatch swatch-2"></span>
+              <span class="legend-swatch swatch-3"></span>
+              <span>High errors</span>
+            </div>
+          </div>
+          <div class="heatmap-layout">
+            <div id="keyboard-heatmap" class="keyboard-heatmap"></div>
+            <div class="weak-keys-box">
+              <h4>Weakest Keys</h4>
+              <ul id="weak-keys-list" class="weak-keys-list"></ul>
+            </div>
+          </div>
+        </section>
+
+        <div class="stats-bottom-grid">
+          <section class="panel">
+            <h3 class="panel-title">Per-Book Totals</h3>
+            <div id="book-totals-wrap" class="table-wrap"></div>
+          </section>
+          <section class="panel">
+            <h3 class="panel-title">Recent Sessions</h3>
+            <div id="recent-sessions-wrap" class="table-wrap"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <!-- MODAL: PAUSE MENU (Esc) -->
+    <div id="pause-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pause-modal-title">
+      <div class="modal-card modal-sm">
+        <h2 id="pause-modal-title" class="modal-title">Session Paused</h2>
+        <p id="pause-modal-sub" class="modal-sub"></p>
+        <div class="pause-menu-actions">
+          <button id="pause-resume-btn" class="btn btn-primary" type="button">Resume Typing (Esc)</button>
+          <button id="pause-chapters-btn" class="btn btn-secondary" type="button">Chapter List</button>
+          <button id="pause-settings-btn" class="btn btn-secondary" type="button">Typing Settings</button>
+          <button id="pause-finish-btn" class="btn btn-secondary" type="button">End &amp; View Summary</button>
+          <button id="pause-stats-btn" class="btn btn-ghost" type="button">History &amp; Stats</button>
+          <button id="pause-library-btn" class="btn btn-ghost" type="button">Save &amp; Back to Library</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: SESSION SUMMARY -->
+    <div id="summary-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="summary-title">
+      <div class="modal-card">
+        <span id="summary-eyebrow" class="eyebrow">Chapter Complete</span>
+        <h2 id="summary-title" class="modal-title">Session Summary</h2>
+        <div class="summary-kpis">
+          <div class="summary-stat"><span id="sum-wpm">0</span><small>Net WPM</small></div>
+          <div class="summary-stat"><span id="sum-acc">100%</span><small>Accuracy</small></div>
+          <div class="summary-stat"><span id="sum-time">0:00</span><small>Active Time</small></div>
+          <div class="summary-stat"><span id="sum-chars">0</span><small>Chars Typed</small></div>
+        </div>
+        <div class="summary-misses">
+          <div>
+            <h4>Most-Missed Keys</h4>
+            <div id="sum-missed-keys" class="chip-list"></div>
+          </div>
+          <div>
+            <h4>Most-Missed Words</h4>
+            <div id="sum-missed-words" class="chip-list"></div>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button id="summary-next-btn" class="btn btn-primary" type="button">Next Chapter →</button>
+          <button id="summary-continue-btn" class="btn btn-secondary" type="button">Keep Reading</button>
+          <button id="summary-library-btn" class="btn btn-ghost" type="button">Library</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: SETTINGS -->
+    <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="modal-card">
+        <div class="modal-header-row">
+          <h2 id="settings-title" class="modal-title">Reading &amp; Typing Settings</h2>
+          <button id="settings-close-btn" class="icon-btn" type="button" title="Close">✕</button>
+        </div>
+        <div class="settings-grid">
+          <label class="toggle-row">
+            <div>
+              <strong>Stop on error</strong>
+              <small>Require correcting mistakes before advancing</small>
+            </div>
+            <input id="set-stop-on-error" type="checkbox" />
+          </label>
+
+          <label class="toggle-row">
+            <div>
+              <strong>Case-sensitive matching</strong>
+              <small>Require matching uppercase and lowercase letters</small>
+            </div>
+            <input id="set-case-sensitive" type="checkbox" />
+          </label>
+
+          <label class="toggle-row">
+            <div>
+              <strong>Normalize fancy punctuation</strong>
+              <small>Convert curly quotes, em dashes, ellipsis, and accents to plain keyboard keys</small>
+            </div>
+            <input id="set-normalize-punct" type="checkbox" />
+          </label>
+
+          <label class="toggle-row">
+            <div>
+              <strong>Show caret indicator</strong>
+              <small>Display the cursor line on the active character</small>
+            </div>
+            <input id="set-show-caret" type="checkbox" />
+          </label>
+
+          <div class="setting-control">
+            <label for="set-theme">Theme</label>
+            <div class="segmented" id="theme-segmented">
+              <button type="button" data-theme-choice="light">Light</button>
+              <button type="button" data-theme-choice="sepia">Sepia</button>
+              <button type="button" data-theme-choice="dark">Dark</button>
+            </div>
+          </div>
+
+          <div class="setting-control">
+            <label for="set-font-family">Font family</label>
+            <select id="set-font-family">
+              <option value="serif">Literary Serif (Georgia / Palatino)</option>
+              <option value="sans">Clean Sans (System UI)</option>
+              <option value="mono">Monospace (Consolas / Cascadia)</option>
+            </select>
+          </div>
+
+          <div class="setting-control">
+            <label for="set-font-size">Font size: <span id="val-font-size">22</span>px</label>
+            <input id="set-font-size" type="range" min="16" max="32" step="1" />
+          </div>
+
+          <div class="setting-control">
+            <label for="set-line-spacing">Line spacing: <span id="val-line-spacing">1.75</span></label>
+            <input id="set-line-spacing" type="range" min="1.35" max="2.3" step="0.05" />
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button id="settings-done-btn" class="btn btn-primary" type="button">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="{{ url_for('static', filename='js/ui.js') }}"></script>
+</body>
+</html>

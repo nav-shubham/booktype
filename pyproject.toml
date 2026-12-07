@@ -1,0 +1,10 @@
+[project]
+name = "booktype"
+version = "0.1.0"
+description = "Local-first typelit.io-style web app for practising typing on real books"
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4>=4.12.0",
+    "flask>=3.0.0",
+    "requests>=2.31.0",
+]
