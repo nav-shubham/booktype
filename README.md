@@ -76,11 +76,12 @@ booktype/
    - Confirm the 5 seeded classics appear in **Your Library**.
 2. **Typing Core & Controls**
    - Open *Alice's Adventures in Wonderland* and type the first couple of lines.
-   - Test `Backspace`, `Ctrl+Backspace` (deletes whole word), `Enter` at a `↵` paragraph break, and verify paste (`Ctrl+V`) is blocked.
+   - Type a wrong letter and verify it is inserted in red at the caret, blocks progress, piles up up to 10 extra wrong characters (ignoring further keys at the cap), shows `·` when a wrong space is typed, and clears with `Backspace` (one char) or `Ctrl+Backspace` (entire wrong run).
+   - Test `Enter` at a `↵` paragraph break, and verify paste (`Ctrl+V`) is blocked.
    - Wait >5 seconds without typing and confirm the **Paused (idle)** badge appears and active timer freezes; resume typing and confirm it unpauses seamlessly.
 3. **Settings & Themes**
    - Press `Esc` to open the pause menu → **Typing Settings**.
-   - Toggle **Stop on error**, **Case-sensitive matching**, **Normalize fancy punctuation**, **Show caret indicator**, and switch between **Light**, **Sepia**, and **Dark** themes.
+   - Toggle **Case-sensitive matching**, **Normalize fancy punctuation**, **Show caret indicator**, and switch between **Light**, **Sepia**, and **Dark** themes.
 4. **Chapter Navigation & Session Summary**
    - Open the **Chapters** sidebar and jump to another chapter, then return.
    - Press `Esc` → **End & View Summary** and confirm Net WPM, Accuracy, Active Time, Most-Missed Keys, and Most-Missed Words appear.

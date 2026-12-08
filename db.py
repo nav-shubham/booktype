@@ -12,7 +12,6 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 DB_PATH = DATA_DIR / "booktype.db"
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    "stop_on_error": False,
     "case_sensitive": True,
     "normalize_punctuation": True,
     "show_caret": True,
@@ -96,6 +95,7 @@ def init_db(db_path: Path | None = None) -> None:
                 key_char TEXT PRIMARY KEY,
                 attempts INTEGER NOT NULL DEFAULT 0,
                 errors INTEGER NOT NULL DEFAULT 0,
+                wrong_keys_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL
             );
 
@@ -110,6 +110,12 @@ def init_db(db_path: Path | None = None) -> None:
             """
         )
 
+        # Migrate existing key_stats table if wrong_keys_json column is missing
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(key_stats)").fetchall()}
+        if "wrong_keys_json" not in cols:
+            conn.execute("ALTER TABLE key_stats ADD COLUMN wrong_keys_json TEXT NOT NULL DEFAULT '{}'")
+
+        conn.execute("DELETE FROM settings WHERE key = 'stop_on_error'")
         for key, value in DEFAULT_SETTINGS.items():
             conn.execute(
                 "INSERT OR IGNORE INTO settings (key, value_json) VALUES (?, ?)",
@@ -127,6 +133,8 @@ def get_settings(db_path: Path | None = None) -> dict[str, Any]:
         rows = conn.execute("SELECT key, value_json FROM settings").fetchall()
         result = dict(DEFAULT_SETTINGS)
         for row in rows:
+            if row["key"] not in DEFAULT_SETTINGS:
+                continue
             try:
                 result[row["key"]] = json.loads(row["value_json"])
             except json.JSONDecodeError:
@@ -436,18 +444,35 @@ def record_session(
                     continue
                 attempts = int(counts.get("attempts", 0))
                 key_errors = int(counts.get("errors", 0))
+                incoming_wrong = counts.get("wrong_keys") or {}
                 if attempts <= 0 and key_errors <= 0:
                     continue
+
+                existing_row = conn.execute(
+                    "SELECT wrong_keys_json FROM key_stats WHERE key_char = ?",
+                    (key_char,),
+                ).fetchone()
+                merged_wrong: dict[str, int] = {}
+                if existing_row and existing_row["wrong_keys_json"]:
+                    try:
+                        merged_wrong = json.loads(existing_row["wrong_keys_json"])
+                    except json.JSONDecodeError:
+                        merged_wrong = {}
+                for wrong_ch, cnt in incoming_wrong.items():
+                    if wrong_ch:
+                        merged_wrong[wrong_ch] = int(merged_wrong.get(wrong_ch, 0)) + int(cnt)
+
                 conn.execute(
                     """
-                    INSERT INTO key_stats (key_char, attempts, errors, updated_at)
-                    VALUES (?, ?, ?, ?)
+                    INSERT INTO key_stats (key_char, attempts, errors, wrong_keys_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
                     ON CONFLICT(key_char) DO UPDATE SET
                         attempts = key_stats.attempts + excluded.attempts,
                         errors = key_stats.errors + excluded.errors,
+                        wrong_keys_json = excluded.wrong_keys_json,
                         updated_at = excluded.updated_at
                     """,
-                    (key_char, attempts, key_errors, now),
+                    (key_char, attempts, key_errors, json.dumps(merged_wrong), now),
                 )
 
         conn.commit()
@@ -565,7 +590,7 @@ def get_history_stats(db_path: Path | None = None) -> dict[str, Any]:
 
         key_rows = conn.execute(
             """
-            SELECT key_char, attempts, errors, updated_at
+            SELECT key_char, attempts, errors, wrong_keys_json, updated_at
             FROM key_stats
             ORDER BY
                 CASE WHEN attempts > 0 THEN CAST(errors AS REAL) / attempts ELSE 0 END DESC,
@@ -578,6 +603,12 @@ def get_history_stats(db_path: Path | None = None) -> dict[str, Any]:
             item = dict(row)
             attempts = max(item["attempts"], 1)
             item["error_rate"] = round((item["errors"] / attempts) * 100.0, 2)
+            try:
+                wrong_map = json.loads(item.pop("wrong_keys_json", "{}") or "{}")
+            except json.JSONDecodeError:
+                wrong_map = {}
+            item["wrong_keys"] = wrong_map
+            item["top_wrong_keys"] = sorted(wrong_map.items(), key=lambda kv: kv[1], reverse=True)
             key_stats.append(item)
 
         return {
@@ -697,22 +728,24 @@ def import_all_data(payload: dict[str, Any], db_path: Path | None = None) -> dic
         for k in payload.get("key_stats", []):
             conn.execute(
                 """
-                INSERT INTO key_stats (key_char, attempts, errors, updated_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO key_stats (key_char, attempts, errors, wrong_keys_json, updated_at)
+                VALUES (?, ?, ?, ?, ?)
                 """,
                 (
                     k["key_char"],
                     k.get("attempts", 0),
                     k.get("errors", 0),
+                    k.get("wrong_keys_json") or json.dumps(k.get("wrong_keys") or {}),
                     k.get("updated_at") or utc_now(),
                 ),
             )
 
         for st in payload.get("settings", []):
-            conn.execute(
-                "INSERT INTO settings (key, value_json) VALUES (?, ?)",
-                (st["key"], st["value_json"]),
-            )
+            if st["key"] in DEFAULT_SETTINGS:
+                conn.execute(
+                    "INSERT INTO settings (key, value_json) VALUES (?, ?)",
+                    (st["key"], st["value_json"]),
+                )
         # Ensure any newly introduced default keys exist
         for key, value in DEFAULT_SETTINGS.items():
             conn.execute(

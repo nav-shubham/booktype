@@ -170,7 +170,13 @@ export function renderKeyboardHeatmap(heatmapEl, weakListEl, keyStats) {
         if (stat && stat.attempts > 0) {
           const rate = stat.error_rate;
           sub = `${rate.toFixed(0)}%`;
-          title = `${label}: ${stat.errors} errors / ${stat.attempts} attempts (${rate.toFixed(1)}%)`;
+          const topWrong = (stat.top_wrong_keys || [])
+            .slice(0, 3)
+            .map(([pressed, cnt]) => `${pressed} (${cnt})`)
+            .join(", ");
+          title = `${label}: ${stat.errors} errors / ${stat.attempts} attempts (${rate.toFixed(1)}%)${
+            topWrong ? ` — pressed: ${topWrong}` : ""
+          }`;
           if (rate >= 8) rateClass = "rate-high";
           else if (rate >= 3) rateClass = "rate-med";
           else rateClass = "rate-low";
@@ -194,14 +200,21 @@ export function renderKeyboardHeatmap(heatmapEl, weakListEl, keyStats) {
   }
 
   weakListEl.innerHTML = weak
-    .map(
-      (k) => `
+    .map((k) => {
+      const topWrong = (k.top_wrong_keys || [])
+        .slice(0, 3)
+        .map(([pressed, cnt]) => `${pressed}×${cnt}`)
+        .join(", ");
+      return `
       <li>
-        <strong>${escapeHtml(k.key_char)}</strong>
-        <span>${k.error_rate.toFixed(1)}% (${k.errors}/${k.attempts})</span>
+        <div class="weak-key-top">
+          <strong>Expected: ${escapeHtml(k.key_char)}</strong>
+          <span>${k.error_rate.toFixed(1)}% (${k.errors}/${k.attempts})</span>
+        </div>
+        ${topWrong ? `<div class="weak-key-sub">Pressed: ${escapeHtml(topWrong)}</div>` : ""}
       </li>
-    `
-    )
+    `;
+    })
     .join("");
 }
 

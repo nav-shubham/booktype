@@ -128,11 +128,15 @@ class BookTypeUnitTests(unittest.TestCase):
             wpm=58.0,
             raw_wpm=60.0,
             accuracy=96.7,
-            missed_keys={"e": 2},
+            missed_keys={"e → r": 2},
             missed_words={"Hello": 1},
-            key_attempts={"e": {"attempts": 20, "errors": 2}},
+            key_attempts={"e": {"attempts": 20, "errors": 2, "wrong_keys": {"r": 2}}},
             db_path=self.db_path,
         )
+
+        stats = db.get_history_stats(db_path=self.db_path)
+        self.assertEqual(stats["key_stats"][0]["wrong_keys"], {"r": 2})
+        self.assertNotIn("stop_on_error", db.get_settings(db_path=self.db_path))
 
         exported = db.export_all_data(db_path=self.db_path)
         self.assertEqual(len(exported["books"]), 1)
@@ -146,6 +150,8 @@ class BookTypeUnitTests(unittest.TestCase):
         self.assertEqual(summary["sessions"], 1)
         restored_book = db.get_book_with_chapters(book_id, db_path=db2_path)
         self.assertEqual(restored_book["current_char_offset"], 12)
+        restored_stats = db.get_history_stats(db_path=db2_path)
+        self.assertEqual(restored_stats["key_stats"][0]["wrong_keys"], {"r": 2})
 
 
 if __name__ == "__main__":

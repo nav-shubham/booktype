@@ -16,7 +16,6 @@ const state = {
   view: "library",
   books: [],
   settings: {
-    stop_on_error: false,
     case_sensitive: true,
     normalize_punctuation: true,
     show_caret: true,
@@ -73,7 +72,6 @@ function applyAppearanceSettings(settings) {
   }
 
   // Sync Settings modal controls
-  document.getElementById("set-stop-on-error").checked = Boolean(settings.stop_on_error);
   document.getElementById("set-case-sensitive").checked = settings.case_sensitive !== false;
   document.getElementById("set-normalize-punct").checked = settings.normalize_punctuation !== false;
   document.getElementById("set-show-caret").checked = settings.show_caret !== false;
@@ -779,9 +777,6 @@ function bindEvents() {
   document.getElementById("settings-close-btn").addEventListener("click", closeSettings);
   document.getElementById("settings-done-btn").addEventListener("click", closeSettings);
 
-  document.getElementById("set-stop-on-error").addEventListener("change", (e) => {
-    saveSettingPatch({ stop_on_error: e.target.checked });
-  });
   document.getElementById("set-case-sensitive").addEventListener("change", (e) => {
     saveSettingPatch({ case_sensitive: e.target.checked });
   });

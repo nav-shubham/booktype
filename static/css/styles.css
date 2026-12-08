@@ -899,6 +899,22 @@ button:focus-visible {
   border-radius: 2px;
 }
 
+.wrong-run {
+  display: inline;
+}
+
+.ch.is-wrong-inserted {
+  color: var(--error);
+  background: var(--error-bg);
+  border-bottom: 2px solid var(--error);
+  border-radius: 2px;
+}
+
+.ch.is-wrong-space {
+  font-weight: 700;
+  padding: 0 0.08em;
+}
+
 .ch-enter {
   font-size: 0.72em;
   padding: 0 0.2em;
@@ -1046,7 +1062,7 @@ kbd {
 
 .heatmap-layout {
   display: grid;
-  grid-template-columns: 1fr 240px;
+  grid-template-columns: 1fr 290px;
   gap: 1.25rem;
   align-items: start;
   margin-top: 0.75rem;
@@ -1112,13 +1128,26 @@ kbd {
 
 .weak-keys-list li {
   display: flex;
-  justify-content: space-between;
-  padding: 0.4rem 0.6rem;
+  flex-direction: column;
+  gap: 0.18rem;
+  padding: 0.45rem 0.65rem;
   border-radius: 6px;
   background: var(--bg);
   border: 1px solid var(--border);
   font-size: 0.84rem;
   font-variant-numeric: tabular-nums;
+}
+
+.weak-key-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.weak-key-sub {
+  font-size: 0.75rem;
+  color: var(--ink-soft);
 }
 
 .stats-bottom-grid {
