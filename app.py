@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from typing import Any
 
 from flask import Flask, Response, jsonify, render_template, request
@@ -13,7 +14,17 @@ import library
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB upload cap
+app.config["TEMPLATES_AUTO_RELOAD"] = True
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+ASSET_VERSION = str(int(time.time()))
 db.init_db()
+
+
+@app.after_request
+def _disable_static_cache(response: Response) -> Response:
+    if response.mimetype in ("text/html", "text/css", "application/javascript", "text/javascript"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return response
 
 
 def _parse_json_body() -> dict[str, Any]:
@@ -34,7 +45,7 @@ def _parse_json_body() -> dict[str, Any]:
 
 @app.route("/")
 def index() -> str:
-    return render_template("index.html")
+    return render_template("index.html", asset_v=ASSET_VERSION)
 
 
 @app.route("/api/health")

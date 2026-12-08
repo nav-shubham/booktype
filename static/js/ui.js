@@ -229,6 +229,7 @@ function formatRelativeDate(isoStr) {
 }
 
 function renderRecentPositionsList(containerEl, onResumeSelected) {
+  if (!containerEl) return;
   const list = state.recentPositions || [];
   if (!list.length) {
     containerEl.innerHTML = `<p class="status-inline">No typing positions recorded yet. Start typing any chapter to record spots here.</p>`;
