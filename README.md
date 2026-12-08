@@ -81,7 +81,7 @@ booktype/
    - Wait >5 seconds without typing and confirm the **Paused (idle)** badge appears and active timer freezes; resume typing and confirm it unpauses seamlessly.
 3. **Settings & Themes**
    - Press `Esc` to open the pause menu → **Typing Settings**.
-   - Toggle **Case-sensitive matching**, **Normalize fancy punctuation**, **Show caret indicator**, and switch between **Light**, **Sepia**, and **Dark** themes.
+   - Toggle **Case-sensitive matching**, **Normalize fancy punctuation**, **Show caret indicator**, **Smooth gliding caret**, **Caret style** (`Bar` / `Underline` / `Block`), and switch between **Light**, **Sepia**, and **Dark** themes.
 4. **Chapter Navigation & Session Summary**
    - Open the **Chapters** sidebar and jump to another chapter, then return.
    - Press `Esc` → **End & View Summary** and confirm Net WPM, Accuracy, Active Time, Most-Missed Keys, and Most-Missed Words appear.

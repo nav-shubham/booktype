@@ -81,6 +81,8 @@ function splitIntoChunks(paraText, maxChunkLen = 650) {
 export class TypingEngine {
   constructor(elements, callbacks) {
     this.stageEl = elements.stageEl;
+    this.containerEl = elements.containerEl;
+    this.caretEl = elements.caretEl;
     this.viewportEl = elements.viewportEl;
     this.inputEl = elements.inputEl;
     this.focusHintEl = elements.focusHintEl;
@@ -118,7 +120,13 @@ export class TypingEngine {
     this._keystrokesSinceSave = 0;
     this._saveTimer = null;
     this._tickTimer = null;
+    this._blinkTimer = null;
+    this._caretRafId = 0;
+    this._caretInstant = false;
     this._isComposing = false;
+
+    this._onScroll = () => this._scheduleCaretUpdate(true);
+    this._onResize = () => this._scheduleCaretUpdate(true);
 
     this._bindEvents();
   }
@@ -212,18 +220,26 @@ export class TypingEngine {
       }
     });
 
+    this.stageEl.addEventListener("scroll", this._onScroll, { passive: true });
+    window.addEventListener("resize", this._onResize);
+
     this._tickTimer = window.setInterval(() => this._onTick(), 200);
   }
 
   destroy() {
     if (this._tickTimer) clearInterval(this._tickTimer);
     if (this._saveTimer) clearTimeout(this._saveTimer);
+    if (this._blinkTimer) clearTimeout(this._blinkTimer);
+    if (this._caretRafId) cancelAnimationFrame(this._caretRafId);
+    this.stageEl.removeEventListener("scroll", this._onScroll);
+    window.removeEventListener("resize", this._onResize);
   }
 
   focusInput() {
     if (!this.menuPaused && this.inputEl) {
       this.inputEl.focus({ preventScroll: true });
       this.focusHintEl.classList.add("hidden");
+      this._resetBlinkTimer();
     }
   }
 
@@ -234,7 +250,24 @@ export class TypingEngine {
       this.lastKeystrokeTs = 0;
     } else {
       this.focusInput();
+      this._scheduleCaretUpdate(true);
     }
+  }
+
+  _applyCaretAppearance() {
+    if (!this.caretEl || !this.containerEl) return;
+    const show = this.settings.show_caret !== false;
+    const smooth = this.settings.smooth_caret !== false;
+    const style = this.settings.caret_style || "bar";
+    this.containerEl.classList.toggle("no-glide", !smooth);
+    this.caretEl.classList.toggle("is-hidden", !show);
+    this.caretEl.classList.toggle("style-bar", style === "bar");
+    this.caretEl.classList.toggle("style-underline", style === "underline");
+    this.caretEl.classList.toggle("style-block", style === "block");
+  }
+
+  repositionCaret(instant = true) {
+    this._scheduleCaretUpdate(instant);
   }
 
   applySettings(newSettings) {
@@ -242,7 +275,7 @@ export class TypingEngine {
     const nextNorm = Boolean(newSettings.normalize_punctuation);
     this.settings = { ...newSettings };
 
-    this.viewportEl.classList.toggle("show-caret", Boolean(this.settings.show_caret));
+    this._applyCaretAppearance();
 
     if (this.rawText && prevNorm !== nextNorm) {
       const loc = this._locateOffset(this.cursor);
@@ -255,6 +288,8 @@ export class TypingEngine {
       this.wrongBuffer = [];
       this.setCursorPosition(newOffset);
       this.sessionStartOffset = this.cursor;
+    } else {
+      this._scheduleCaretUpdate(true);
     }
   }
 
@@ -266,9 +301,10 @@ export class TypingEngine {
     this.wrongBuffer = [];
     this.wrongRunEl = null;
     this._buildTextModel(this.rawText);
-    this.viewportEl.classList.toggle("show-caret", Boolean(this.settings.show_caret));
+    this._applyCaretAppearance();
     this.setCursorPosition(Math.max(0, Math.min(startOffset, this.text.length)));
     this.resetSessionStats();
+    this._resetBlinkTimer();
     this.focusInput();
   }
 
@@ -374,6 +410,79 @@ export class TypingEngine {
       this.isIdlePaused = false;
       this.idleBadgeEl.classList.add("hidden");
     }
+    this._resetBlinkTimer();
+  }
+
+  _resetBlinkTimer() {
+    if (!this.caretEl) return;
+    this.caretEl.classList.remove("is-idle-blink");
+    if (this._blinkTimer) clearTimeout(this._blinkTimer);
+    this._blinkTimer = window.setTimeout(() => {
+      if (this.caretEl && !this.menuPaused && !this.chapterCompleted) {
+        this.caretEl.classList.add("is-idle-blink");
+      }
+    }, 500);
+  }
+
+  _scheduleCaretUpdate(instant = false) {
+    if (!this.caretEl || !this.containerEl) return;
+    if (instant) this._caretInstant = true;
+    if (this._caretRafId) return;
+    this._caretRafId = requestAnimationFrame(() => this._flushCaretPosition());
+  }
+
+  _flushCaretPosition() {
+    this._caretRafId = 0;
+    const instant = this._caretInstant;
+    this._caretInstant = false;
+
+    if (!this.caretEl || !this.containerEl) return;
+    if (this.settings.show_caret === false) {
+      this.caretEl.classList.add("is-hidden");
+      return;
+    }
+
+    const atEnd = this.cursor >= this.text.length;
+    const targetSpan = atEnd
+      ? this.spanMap.get(Math.max(0, this.text.length - 1))
+      : this.spanMap.get(this.cursor);
+
+    if (!targetSpan) {
+      this.caretEl.classList.add("is-hidden");
+      return;
+    }
+
+    this.caretEl.classList.remove("is-hidden");
+    const containerRect = this.containerEl.getBoundingClientRect();
+    const rect = targetSpan.getBoundingClientRect();
+    const style = this.settings.caret_style || "bar";
+    const height = Math.max(rect.height || 22, 14);
+    const anchorLeft = (atEnd ? rect.right : rect.left) - containerRect.left;
+    const top = rect.top - containerRect.top;
+
+    let x = anchorLeft;
+    let y = top;
+    if (style === "bar") {
+      x = anchorLeft - 1;
+      this.caretEl.style.width = "2px";
+      this.caretEl.style.height = `${height}px`;
+    } else if (style === "underline") {
+      y = top + height - 2.5;
+      this.caretEl.style.width = `${atEnd ? 10 : Math.max(rect.width, 8)}px`;
+      this.caretEl.style.height = "2.5px";
+    } else {
+      this.caretEl.style.width = `${atEnd ? 10 : Math.max(rect.width, 8)}px`;
+      this.caretEl.style.height = `${height}px`;
+    }
+
+    if (instant) {
+      this.caretEl.style.transition = "none";
+      this.caretEl.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
+      void this.caretEl.offsetWidth;
+      this.caretEl.style.transition = "";
+    } else {
+      this.caretEl.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
+    }
   }
 
   _commitActiveSlice() {
@@ -453,6 +562,7 @@ export class TypingEngine {
 
       this.wrongBuffer.push(ch);
       this._syncWrongRunDom();
+      this._scheduleCaretUpdate(false);
       this._scrollCaretIntoView();
     }
 
@@ -465,6 +575,7 @@ export class TypingEngine {
       this._recordActivity();
       this.wrongBuffer.pop();
       this._syncWrongRunDom();
+      this._scheduleCaretUpdate(false);
       this._scrollCaretIntoView();
       this._emitMetrics();
       return;
@@ -487,6 +598,7 @@ export class TypingEngine {
       this._recordActivity();
       this.wrongBuffer = [];
       this._syncWrongRunDom();
+      this._scheduleCaretUpdate(false);
       this._scrollCaretIntoView();
       this._emitMetrics();
       return;
@@ -559,17 +671,12 @@ export class TypingEngine {
   }
 
   _advanceCursor(newCursor) {
-    const prevSpan = this.spanMap.get(this.cursor);
-    if (prevSpan) prevSpan.classList.remove("is-caret");
-
     this.cursor = Math.max(0, Math.min(newCursor, this.text.length));
     const didReRender = this._renderWindow(false);
     if (!didReRender) {
-      const nextSpan = this.spanMap.get(this.cursor);
-      if (nextSpan) nextSpan.classList.add("is-caret");
       this._syncWrongRunDom();
     }
-
+    this._scheduleCaretUpdate(false);
     this._scrollCaretIntoView();
 
     this._keystrokesSinceSave += 1;
@@ -638,7 +745,6 @@ export class TypingEngine {
           const span = document.createElement("span");
           span.className = "ch";
           if (this.states[globalIdx] === 1) span.classList.add("is-correct");
-          if (globalIdx === this.cursor) span.classList.add("is-caret");
           span.textContent = chunk.text[i];
           this.spanMap.set(globalIdx, span);
           pEl.appendChild(span);
@@ -649,7 +755,6 @@ export class TypingEngine {
         const brSpan = document.createElement("span");
         brSpan.className = "ch ch-enter";
         if (this.states[para.breakOffset] === 1) brSpan.classList.add("is-correct");
-        if (para.breakOffset === this.cursor) brSpan.classList.add("is-caret");
         brSpan.textContent = "↵";
         this.spanMap.set(para.breakOffset, brSpan);
         pEl.appendChild(brSpan);
@@ -660,6 +765,7 @@ export class TypingEngine {
 
     this.viewportEl.replaceChildren(frag);
     this._syncWrongRunDom();
+    this._scheduleCaretUpdate(true);
     this._scrollCaretIntoView(true);
     return true;
   }

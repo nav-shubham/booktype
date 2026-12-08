@@ -187,7 +187,10 @@
 
           <div id="typing-column" class="typing-column">
             <div id="focus-hint" class="focus-hint hidden">Click anywhere or press any key to focus and resume typing</div>
-            <div id="text-viewport" class="text-viewport"></div>
+            <div id="text-container" class="text-container">
+              <div id="typing-caret" class="typing-caret" aria-hidden="true"></div>
+              <div id="text-viewport" class="text-viewport"></div>
+            </div>
           </div>
         </div>
 
@@ -361,10 +364,27 @@
           <label class="toggle-row">
             <div>
               <strong>Show caret indicator</strong>
-              <small>Display the cursor line on the active character</small>
+              <small>Display the cursor on the active character</small>
             </div>
             <input id="set-show-caret" type="checkbox" />
           </label>
+
+          <label class="toggle-row">
+            <div>
+              <strong>Smooth gliding caret</strong>
+              <small>Animate the caret smoothly between characters</small>
+            </div>
+            <input id="set-smooth-caret" type="checkbox" />
+          </label>
+
+          <div class="setting-control">
+            <label>Caret style</label>
+            <div class="segmented" id="caret-style-segmented">
+              <button type="button" data-caret-style="bar">Bar</button>
+              <button type="button" data-caret-style="underline">Underline</button>
+              <button type="button" data-caret-style="block">Block</button>
+            </div>
+          </div>
 
           <div class="setting-control">
             <label for="set-theme">Theme</label>

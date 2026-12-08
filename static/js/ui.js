@@ -19,6 +19,8 @@ const state = {
     case_sensitive: true,
     normalize_punctuation: true,
     show_caret: true,
+    smooth_caret: true,
+    caret_style: "bar",
     font_family: "serif",
     font_size: 22,
     line_spacing: 1.75,
@@ -68,13 +70,13 @@ function applyAppearanceSettings(settings) {
     viewport.style.setProperty("--reader-font-family", FONT_STACKS[settings.font_family] || FONT_STACKS.serif);
     viewport.style.setProperty("--reader-font-size", `${settings.font_size || 22}px`);
     viewport.style.setProperty("--reader-line-height", String(settings.line_spacing || 1.75));
-    viewport.classList.toggle("show-caret", settings.show_caret !== false);
   }
 
   // Sync Settings modal controls
   document.getElementById("set-case-sensitive").checked = settings.case_sensitive !== false;
   document.getElementById("set-normalize-punct").checked = settings.normalize_punctuation !== false;
   document.getElementById("set-show-caret").checked = settings.show_caret !== false;
+  document.getElementById("set-smooth-caret").checked = settings.smooth_caret !== false;
   document.getElementById("set-font-family").value = settings.font_family || "serif";
   document.getElementById("set-font-size").value = String(settings.font_size || 22);
   document.getElementById("val-font-size").textContent = String(settings.font_size || 22);
@@ -83,6 +85,10 @@ function applyAppearanceSettings(settings) {
 
   document.querySelectorAll("#theme-segmented button").forEach((btn) => {
     btn.classList.toggle("is-active", btn.dataset.themeChoice === theme);
+  });
+  const caretStyle = settings.caret_style || "bar";
+  document.querySelectorAll("#caret-style-segmented button").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.caretStyle === caretStyle);
   });
 
   if (engine) {
@@ -698,10 +704,12 @@ function bindEvents() {
   document.getElementById("toggle-chapters-btn").addEventListener("click", () => {
     sidebar.classList.toggle("is-collapsed");
     engine.focusInput();
+    window.setTimeout(() => engine.repositionCaret(true), 220);
   });
   document.getElementById("close-sidebar-btn").addEventListener("click", () => {
     sidebar.classList.add("is-collapsed");
     engine.focusInput();
+    window.setTimeout(() => engine.repositionCaret(true), 220);
   });
   document.getElementById("reader-pause-btn").addEventListener("click", openPauseModal);
 
@@ -786,6 +794,14 @@ function bindEvents() {
   document.getElementById("set-show-caret").addEventListener("change", (e) => {
     saveSettingPatch({ show_caret: e.target.checked });
   });
+  document.getElementById("set-smooth-caret").addEventListener("change", (e) => {
+    saveSettingPatch({ smooth_caret: e.target.checked });
+  });
+  document.querySelectorAll("#caret-style-segmented button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      saveSettingPatch({ caret_style: btn.dataset.caretStyle });
+    });
+  });
   document.getElementById("set-font-family").addEventListener("change", (e) => {
     saveSettingPatch({ font_family: e.target.value });
   });
@@ -848,6 +864,8 @@ function initEngine() {
   engine = new TypingEngine(
     {
       stageEl: document.getElementById("typing-stage"),
+      containerEl: document.getElementById("text-container"),
+      caretEl: document.getElementById("typing-caret"),
       viewportEl: document.getElementById("text-viewport"),
       inputEl: document.getElementById("typing-input"),
       focusHintEl: document.getElementById("focus-hint"),

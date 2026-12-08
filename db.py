@@ -15,6 +15,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "case_sensitive": True,
     "normalize_punctuation": True,
     "show_caret": True,
+    "smooth_caret": True,
+    "caret_style": "bar",
     "font_family": "serif",
     "font_size": 22,
     "line_spacing": 1.75,
