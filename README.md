@@ -76,7 +76,10 @@ booktype/
    - Confirm the 5 seeded classics appear in **Your Library**.
 2. **Typing Core & Controls**
    - Open *Alice's Adventures in Wonderland* and type the first couple of lines.
-   - Type a wrong letter and verify it is inserted in red at the caret, blocks progress, piles up up to 10 extra wrong characters (ignoring further keys at the cap), shows `·` when a wrong space is typed, and clears with `Backspace` (one char) or `Ctrl+Backspace` (entire wrong run).
+   - Type a wrong letter and verify it replaces the expected character in-place in red (no text shifting), shows `·` when Space is pressed over a letter, glides the caret past the red slot, ignores further keys visually (while still counting them as errors), and clears on `Backspace` or `Ctrl+Backspace`.
+   - Type ~200 characters in a chapter, click another chapter in the sidebar, and verify:
+     - Clicking another chapter shows a 10-second undo toast (`Opened ... Return to ...`) and preserves your previous chapter's saved position.
+     - Clicking **Resume where I left off**, an entry in **Recent Positions**, or the browser Back button returns you to the exact character offset.
    - Test `Enter` at a `↵` paragraph break, and verify paste (`Ctrl+V`) is blocked.
    - Wait >5 seconds without typing and confirm the **Paused (idle)** badge appears and active timer freezes; resume typing and confirm it unpauses seamlessly.
 3. **Settings & Themes**

@@ -68,8 +68,21 @@ def init_db(db_path: Path | None = None) -> None:
                 title TEXT NOT NULL,
                 content TEXT NOT NULL,
                 char_count INTEGER NOT NULL DEFAULT 0,
+                char_offset INTEGER NOT NULL DEFAULT 0,
+                last_typed_at TEXT,
                 completed INTEGER NOT NULL DEFAULT 0,
                 completed_at TEXT,
+                FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE,
+                UNIQUE (book_id, chapter_index)
+            );
+
+            CREATE TABLE IF NOT EXISTS recent_positions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id INTEGER NOT NULL,
+                chapter_index INTEGER NOT NULL,
+                char_offset INTEGER NOT NULL DEFAULT 0,
+                snippet TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
                 FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE,
                 UNIQUE (book_id, chapter_index)
             );
@@ -112,10 +125,34 @@ def init_db(db_path: Path | None = None) -> None:
             """
         )
 
-        # Migrate existing key_stats table if wrong_keys_json column is missing
+        # Migrate existing key_stats and chapters columns safely
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(key_stats)").fetchall()}
         if "wrong_keys_json" not in cols:
             conn.execute("ALTER TABLE key_stats ADD COLUMN wrong_keys_json TEXT NOT NULL DEFAULT '{}'")
+
+        ch_cols = {row["name"] for row in conn.execute("PRAGMA table_info(chapters)").fetchall()}
+        if "char_offset" not in ch_cols:
+            conn.execute("ALTER TABLE chapters ADD COLUMN char_offset INTEGER NOT NULL DEFAULT 0")
+        if "last_typed_at" not in ch_cols:
+            conn.execute("ALTER TABLE chapters ADD COLUMN last_typed_at TEXT")
+            # Backfill legacy per-book offset onto the matching chapter
+            conn.execute(
+                """
+                UPDATE chapters
+                SET char_offset = (
+                    SELECT b.current_char_offset FROM books b WHERE b.id = chapters.book_id
+                ),
+                last_typed_at = (
+                    SELECT b.last_read_at FROM books b WHERE b.id = chapters.book_id
+                )
+                WHERE EXISTS (
+                    SELECT 1 FROM books b
+                    WHERE b.id = chapters.book_id
+                      AND b.current_chapter_index = chapters.chapter_index
+                      AND b.current_char_offset > 0
+                ) AND chapters.char_offset = 0
+                """
+            )
 
         conn.execute("DELETE FROM settings WHERE key = 'stop_on_error'")
         for key, value in DEFAULT_SETTINGS.items():
@@ -178,8 +215,7 @@ def list_books(db_path: Path | None = None) -> list[dict[str, Any]]:
                     SELECT SUM(
                         CASE
                             WHEN c.completed = 1 THEN c.char_count
-                            WHEN c.chapter_index = b.current_chapter_index THEN MIN(b.current_char_offset, c.char_count)
-                            ELSE 0
+                            ELSE MIN(c.char_offset, c.char_count)
                         END
                     )
                     FROM chapters c
@@ -217,7 +253,7 @@ def get_book_with_chapters(book_id: int, db_path: Path | None = None) -> dict[st
             return None
         chapters = conn.execute(
             """
-            SELECT id, book_id, chapter_index, title, char_count, completed, completed_at
+            SELECT id, book_id, chapter_index, title, char_count, char_offset, last_typed_at, completed, completed_at
             FROM chapters
             WHERE book_id = ?
             ORDER BY chapter_index ASC
@@ -337,6 +373,20 @@ def get_chapter(book_id: int, chapter_index: int, db_path: Path | None = None) -
         conn.close()
 
 
+def _build_snippet(content: str, offset: int) -> str:
+    """Build a short readable text snippet surrounding a character offset."""
+    if not content:
+        return ""
+    start = max(0, offset - 32)
+    end = min(len(content), offset + 48)
+    raw = " ".join(content[start:end].split())
+    if start > 0:
+        raw = "…" + raw
+    if end < len(content):
+        raw = raw + "…"
+    return raw
+
+
 def save_progress(
     *,
     book_id: int,
@@ -345,7 +395,7 @@ def save_progress(
     completed: bool = False,
     db_path: Path | None = None,
 ) -> dict[str, Any] | None:
-    """Save the user's exact chapter and character offset for a book."""
+    """Save the user's exact per-chapter character offset and recent position."""
     now = utc_now()
     conn = get_connection(db_path)
     try:
@@ -354,13 +404,21 @@ def save_progress(
             return None
 
         ch_row = conn.execute(
-            "SELECT id, char_count FROM chapters WHERE book_id = ? AND chapter_index = ?",
+            "SELECT id, char_count, content FROM chapters WHERE book_id = ? AND chapter_index = ?",
             (book_id, chapter_index),
         ).fetchone()
         if not ch_row:
             return None
 
         clamped_offset = max(0, min(int(char_offset), int(ch_row["char_count"])))
+        conn.execute(
+            """
+            UPDATE chapters
+            SET char_offset = ?, last_typed_at = ?
+            WHERE id = ?
+            """,
+            (clamped_offset, now, ch_row["id"]),
+        )
         conn.execute(
             """
             UPDATE books
@@ -380,6 +438,27 @@ def save_progress(
                 (now, ch_row["id"]),
             )
 
+        snippet = _build_snippet(ch_row["content"] or "", clamped_offset)
+        conn.execute(
+            """
+            INSERT INTO recent_positions (book_id, chapter_index, char_offset, snippet, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(book_id, chapter_index) DO UPDATE SET
+                char_offset = excluded.char_offset,
+                snippet = excluded.snippet,
+                updated_at = excluded.updated_at
+            """,
+            (book_id, chapter_index, clamped_offset, snippet, now),
+        )
+        conn.execute(
+            """
+            DELETE FROM recent_positions
+            WHERE id NOT IN (
+                SELECT id FROM recent_positions ORDER BY updated_at DESC LIMIT 20
+            )
+            """
+        )
+
         conn.commit()
         return {
             "book_id": book_id,
@@ -388,6 +467,43 @@ def save_progress(
             "completed": completed,
             "last_read_at": now,
         }
+    finally:
+        conn.close()
+
+
+def list_recent_positions(limit: int = 20, db_path: Path | None = None) -> list[dict[str, Any]]:
+    """Return the most recent per-chapter typing positions across all books."""
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                rp.id,
+                rp.book_id,
+                rp.chapter_index,
+                rp.char_offset,
+                rp.snippet,
+                rp.updated_at,
+                b.title AS book_title,
+                b.author AS book_author,
+                c.title AS chapter_title,
+                c.char_count AS chapter_char_count,
+                c.completed AS chapter_completed
+            FROM recent_positions rp
+            JOIN books b ON b.id = rp.book_id
+            JOIN chapters c ON c.book_id = rp.book_id AND c.chapter_index = rp.chapter_index
+            ORDER BY rp.updated_at DESC
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            total = max(int(item.get("chapter_char_count") or 0), 1)
+            item["percent_complete"] = round((min(int(item.get("char_offset") or 0), total) / total) * 100.0, 1)
+            results.append(item)
+        return results
     finally:
         conn.close()
 
@@ -636,6 +752,7 @@ def export_all_data(db_path: Path | None = None) -> dict[str, Any]:
             "chapters": [dict(r) for r in conn.execute("SELECT * FROM chapters ORDER BY id").fetchall()],
             "sessions": [dict(r) for r in conn.execute("SELECT * FROM sessions ORDER BY id").fetchall()],
             "key_stats": [dict(r) for r in conn.execute("SELECT * FROM key_stats ORDER BY key_char").fetchall()],
+            "recent_positions": [dict(r) for r in conn.execute("SELECT * FROM recent_positions ORDER BY updated_at DESC").fetchall()],
             "settings": [dict(r) for r in conn.execute("SELECT * FROM settings ORDER BY key").fetchall()],
         }
     finally:
@@ -651,6 +768,7 @@ def import_all_data(payload: dict[str, Any], db_path: Path | None = None) -> dic
     try:
         conn.execute("PRAGMA foreign_keys = OFF;")
         conn.execute("DELETE FROM sessions;")
+        conn.execute("DELETE FROM recent_positions;")
         conn.execute("DELETE FROM chapters;")
         conn.execute("DELETE FROM books;")
         conn.execute("DELETE FROM key_stats;")
@@ -685,8 +803,8 @@ def import_all_data(payload: dict[str, Any], db_path: Path | None = None) -> dic
             conn.execute(
                 """
                 INSERT INTO chapters (
-                    id, book_id, chapter_index, title, content, char_count, completed, completed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    id, book_id, chapter_index, title, content, char_count, char_offset, last_typed_at, completed, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     c["id"],
@@ -695,8 +813,25 @@ def import_all_data(payload: dict[str, Any], db_path: Path | None = None) -> dic
                     c["title"],
                     c["content"],
                     c.get("char_count", len(c["content"])),
+                    c.get("char_offset", 0),
+                    c.get("last_typed_at"),
                     c.get("completed", 0),
                     c.get("completed_at"),
+                ),
+            )
+
+        for rp in payload.get("recent_positions", []):
+            conn.execute(
+                """
+                INSERT INTO recent_positions (book_id, chapter_index, char_offset, snippet, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    rp["book_id"],
+                    rp["chapter_index"],
+                    rp.get("char_offset", 0),
+                    rp.get("snippet", ""),
+                    rp.get("updated_at") or utc_now(),
                 ),
             )
 

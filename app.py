@@ -46,7 +46,13 @@ def api_health() -> Response:
 def api_list_books() -> Response:
     books = db.list_books()
     settings = db.get_settings()
-    return jsonify({"books": books, "settings": settings})
+    recent_positions = db.list_recent_positions(20)
+    return jsonify({"books": books, "settings": settings, "recent_positions": recent_positions})
+
+
+@app.route("/api/recent-positions", methods=["GET"])
+def api_recent_positions() -> Response:
+    return jsonify({"recent_positions": db.list_recent_positions(20)})
 
 
 @app.route("/api/books/seed", methods=["POST"])
@@ -117,7 +123,7 @@ def api_save_progress(book_id: int) -> tuple[Response, int]:
     )
     if not saved:
         return jsonify({"error": "Book or chapter not found."}), 404
-    return jsonify({"progress": saved}), 200
+    return jsonify({"progress": saved, "recent_positions": db.list_recent_positions(20)}), 200
 
 
 @app.route("/api/gutendex", methods=["GET"])

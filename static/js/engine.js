@@ -1,12 +1,9 @@
 /**
  * BookType Typing Engine
- * Windowed DOM rendering for 500+ page books, O(1) keystroke updates,
- * forced-correction wrong-letter insertion, 5s idle auto-pause,
- * punctuation normalization, and Ctrl+Backspace word/error erase.
+ * Windowed DOM rendering for 500+ page books, single gliding caret via translate3d,
+ * in-place wrong-letter replacement (zero layout shift), 5s idle auto-pause,
+ * and progress saving strictly on actual typing.
  */
-
-const MAX_EXTRA_WRONG_CHARS = 10;
-const MAX_WRONG_RUN = 1 + MAX_EXTRA_WRONG_CHARS;
 
 const CHAR_REPLACEMENTS = {
   "\u201c": '"',
@@ -58,6 +55,14 @@ function keyLabelForStat(ch) {
   return ch.length === 1 ? ch.toLowerCase() : ch;
 }
 
+function wrongOverlaySymbol(typedChar, expectedChar) {
+  if (expectedChar === "\n") return "↵";
+  if (typedChar === " ") return "·";
+  if (typedChar === "\n") return "↵";
+  if (typedChar === "\t") return "→";
+  return typedChar;
+}
+
 function splitIntoChunks(paraText, maxChunkLen = 650) {
   if (paraText.length <= maxChunkLen) {
     return [{ start: 0, end: paraText.length, text: paraText }];
@@ -98,8 +103,9 @@ export class TypingEngine {
 
     this.cursor = 0;
     this.sessionStartOffset = 0;
-    this.wrongBuffer = [];
-    this.wrongRunEl = null;
+    this.pendingError = null; // null | { typed, overlay }
+    this.dirtyProgress = false;
+    this.hasTypedInSession = false;
 
     this.renderedWindowKey = "";
     this.menuPaused = false;
@@ -132,17 +138,26 @@ export class TypingEngine {
   }
 
   _bindEvents() {
-    this.stageEl.addEventListener("mousedown", () => {
+    // Stray clicks/taps/drags inside the typing stage only refocus input
+    this.stageEl.addEventListener("mousedown", (e) => {
+      e.preventDefault();
       if (!this.menuPaused) {
-        setTimeout(() => this.focusInput(), 0);
+        this.focusInput();
       }
     });
+    this.stageEl.addEventListener("dblclick", (e) => e.preventDefault());
+    this.stageEl.addEventListener("selectstart", (e) => e.preventDefault());
+    this.stageEl.addEventListener("dragstart", (e) => e.preventDefault());
 
     this.inputEl.addEventListener("focus", () => {
       this.focusHintEl.classList.add("hidden");
+      this._resetBlinkTimer();
     });
 
     this.inputEl.addEventListener("blur", () => {
+      if (this.dirtyProgress) {
+        this.flushProgress();
+      }
       if (!this.menuPaused && !this.chapterCompleted && this.text.length > 0) {
         this.focusHintEl.classList.remove("hidden");
       }
@@ -208,7 +223,6 @@ export class TypingEngine {
       }
     });
 
-    // Fallback for virtual keyboards or input that bypassed keydown
     this.inputEl.addEventListener("input", () => {
       if (this._isComposing || this.menuPaused || this.chapterCompleted) return;
       const val = this.inputEl.value;
@@ -248,10 +262,25 @@ export class TypingEngine {
     if (paused) {
       this._commitActiveSlice();
       this.lastKeystrokeTs = 0;
+      if (this.dirtyProgress) {
+        this.flushProgress();
+      }
     } else {
       this.focusInput();
       this._scheduleCaretUpdate(true);
     }
+  }
+
+  flushProgress(completed = false) {
+    if (!this.dirtyProgress && !completed) return false;
+    this.dirtyProgress = false;
+    this._keystrokesSinceSave = 0;
+    if (this._saveTimer) {
+      clearTimeout(this._saveTimer);
+      this._saveTimer = null;
+    }
+    this._emitProgress(completed, false);
+    return true;
   }
 
   _applyCaretAppearance() {
@@ -285,7 +314,7 @@ export class TypingEngine {
       const targetPara = this.paragraphs[Math.min(loc.paraIdx, this.paragraphs.length - 1)];
       const newCharInPara = Math.round(ratio * (targetPara ? targetPara.text.length : 0));
       const newOffset = targetPara ? Math.min(targetPara.globalStart + newCharInPara, this.text.length) : 0;
-      this.wrongBuffer = [];
+      this.pendingError = null;
       this.setCursorPosition(newOffset);
       this.sessionStartOffset = this.cursor;
     } else {
@@ -298,8 +327,14 @@ export class TypingEngine {
     this.rawText = rawText || "";
     this.chapterCompleted = false;
     this.menuPaused = false;
-    this.wrongBuffer = [];
-    this.wrongRunEl = null;
+    this.pendingError = null;
+    this.dirtyProgress = false;
+    this.hasTypedInSession = false;
+    this._keystrokesSinceSave = 0;
+    if (this._saveTimer) {
+      clearTimeout(this._saveTimer);
+      this._saveTimer = null;
+    }
     this._buildTextModel(this.rawText);
     this._applyCaretAppearance();
     this.setCursorPosition(Math.max(0, Math.min(startOffset, this.text.length)));
@@ -354,12 +389,12 @@ export class TypingEngine {
   setCursorPosition(offset) {
     const clamped = Math.max(0, Math.min(offset, this.text.length));
     this.cursor = clamped;
-    this.wrongBuffer = [];
+    this.pendingError = null;
     this.states.fill(0);
     this.states.fill(1, 0, clamped);
     this.renderedWindowKey = "";
     this._renderWindow(true);
-    this._emitProgress(false, true);
+    // Do NOT emit/save progress here: opening or navigating must never overwrite saved progress
   }
 
   _locateOffset(offset) {
@@ -443,9 +478,8 @@ export class TypingEngine {
     }
 
     const atEnd = this.cursor >= this.text.length;
-    const targetSpan = atEnd
-      ? this.spanMap.get(Math.max(0, this.text.length - 1))
-      : this.spanMap.get(this.cursor);
+    const targetOffset = atEnd ? Math.max(0, this.text.length - 1) : this.cursor;
+    const targetSpan = this.spanMap.get(targetOffset);
 
     if (!targetSpan) {
       this.caretEl.classList.add("is-hidden");
@@ -457,7 +491,10 @@ export class TypingEngine {
     const rect = targetSpan.getBoundingClientRect();
     const style = this.settings.caret_style || "bar";
     const height = Math.max(rect.height || 22, 14);
-    const anchorLeft = (atEnd ? rect.right : rect.left) - containerRect.left;
+
+    // If a wrong letter is currently pending in this slot, caret glides past it (rect.right)
+    const afterSlot = atEnd || this.pendingError !== null;
+    const anchorLeft = (afterSlot ? rect.right : rect.left) - containerRect.left;
     const top = rect.top - containerRect.top;
 
     let x = anchorLeft;
@@ -468,10 +505,10 @@ export class TypingEngine {
       this.caretEl.style.height = `${height}px`;
     } else if (style === "underline") {
       y = top + height - 2.5;
-      this.caretEl.style.width = `${atEnd ? 10 : Math.max(rect.width, 8)}px`;
+      this.caretEl.style.width = `${afterSlot ? 10 : Math.max(rect.width, 8)}px`;
       this.caretEl.style.height = "2.5px";
     } else {
-      this.caretEl.style.width = `${atEnd ? 10 : Math.max(rect.width, 8)}px`;
+      this.caretEl.style.width = `${afterSlot ? 10 : Math.max(rect.width, 8)}px`;
       this.caretEl.style.height = `${height}px`;
     }
 
@@ -523,45 +560,56 @@ export class TypingEngine {
     return this.text.slice(start, end).replace(/^[^\w]+|[^\w]+$/g, "");
   }
 
+  _recordErrorStats(expected, ch) {
+    const expectedStatKey = keyLabelForStat(expected);
+    const pressedStatKey = keyLabelForStat(ch);
+    this.errors += 1;
+
+    const keyEntry = (this.keyAttempts[expectedStatKey] ||= { attempts: 0, errors: 0, wrong_keys: {} });
+    keyEntry.attempts += 1;
+    keyEntry.errors += 1;
+    keyEntry.wrong_keys[pressedStatKey] = (keyEntry.wrong_keys[pressedStatKey] || 0) + 1;
+
+    const pairKey = `${expectedStatKey} → ${pressedStatKey}`;
+    this.missedKeys[pairKey] = (this.missedKeys[pairKey] || 0) + 1;
+
+    const word = this._extractWordAt(this.cursor);
+    if (word) {
+      this.missedWords[word] = (this.missedWords[word] || 0) + 1;
+    }
+  }
+
   _handleTypedChar(ch) {
     if (this.cursor >= this.text.length) return;
+    this._recordActivity();
+    this.hasTypedInSession = true;
 
-    // Cap at 10 extra wrong characters (11 total in wrongBuffer); ignore further keys until Backspace
-    if (this.wrongBuffer.length >= MAX_WRONG_RUN) {
+    const expected = this.text[this.cursor];
+    this.charsTyped += 1;
+
+    // While a wrong letter is pending, further keys do not change text or caret,
+    // but are still counted as errors in stats until Backspace is pressed.
+    if (this.pendingError !== null) {
+      this._recordErrorStats(expected, ch);
+      this._emitMetrics();
       return;
     }
 
-    this._recordActivity();
-
-    const expected = this.text[this.cursor];
     const expectedStatKey = keyLabelForStat(expected);
-    const pressedStatKey = keyLabelForStat(ch);
-    const hasPendingErrors = this.wrongBuffer.length > 0;
-    const isCorrect = !hasPendingErrors && this._charsMatch(ch, expected);
-
-    this.charsTyped += 1;
-    const keyEntry = (this.keyAttempts[expectedStatKey] ||= { attempts: 0, errors: 0, wrong_keys: {} });
-    keyEntry.attempts += 1;
+    const isCorrect = this._charsMatch(ch, expected);
 
     if (isCorrect) {
+      const keyEntry = (this.keyAttempts[expectedStatKey] ||= { attempts: 0, errors: 0, wrong_keys: {} });
+      keyEntry.attempts += 1;
       this.correctChars += 1;
       this._setCharState(this.cursor, 1);
+      this.dirtyProgress = true;
       this._advanceCursor(this.cursor + 1);
     } else {
-      this.errors += 1;
-      keyEntry.errors += 1;
-      keyEntry.wrong_keys[pressedStatKey] = (keyEntry.wrong_keys[pressedStatKey] || 0) + 1;
-
-      const pairKey = `${expectedStatKey} → ${pressedStatKey}`;
-      this.missedKeys[pairKey] = (this.missedKeys[pairKey] || 0) + 1;
-
-      const word = this._extractWordAt(this.cursor);
-      if (word) {
-        this.missedWords[word] = (this.missedWords[word] || 0) + 1;
-      }
-
-      this.wrongBuffer.push(ch);
-      this._syncWrongRunDom();
+      this._recordErrorStats(expected, ch);
+      const overlay = wrongOverlaySymbol(ch, expected);
+      this.pendingError = { typed: ch, overlay };
+      this._syncPendingErrorDom();
       this._scheduleCaretUpdate(false);
       this._scrollCaretIntoView();
     }
@@ -571,10 +619,10 @@ export class TypingEngine {
   }
 
   _handleBackspace() {
-    if (this.wrongBuffer.length > 0) {
+    if (this.pendingError !== null) {
       this._recordActivity();
-      this.wrongBuffer.pop();
-      this._syncWrongRunDom();
+      this.pendingError = null;
+      this._syncPendingErrorDom();
       this._scheduleCaretUpdate(false);
       this._scrollCaretIntoView();
       this._emitMetrics();
@@ -583,29 +631,28 @@ export class TypingEngine {
 
     if (this.cursor > 0) {
       this._recordActivity();
+      this.hasTypedInSession = true;
       const target = this.cursor - 1;
       if (target < this.sessionStartOffset) {
         this.sessionStartOffset = target;
       }
       this._setCharState(target, 0);
+      this.dirtyProgress = true;
       this._advanceCursor(target);
       this._emitMetrics();
     }
   }
 
   _handleWordBackspace() {
-    if (this.wrongBuffer.length > 0) {
-      this._recordActivity();
-      this.wrongBuffer = [];
-      this._syncWrongRunDom();
-      this._scheduleCaretUpdate(false);
-      this._scrollCaretIntoView();
-      this._emitMetrics();
+    // Only one error can be pending, so Ctrl+Backspace behaves identically to Backspace when pending
+    if (this.pendingError !== null) {
+      this._handleBackspace();
       return;
     }
 
     if (this.cursor <= 0) return;
     this._recordActivity();
+    this.hasTypedInSession = true;
 
     let pos = this.cursor;
     while (pos > 0 && /\s/.test(this.text[pos - 1])) {
@@ -619,6 +666,7 @@ export class TypingEngine {
     if (pos < this.sessionStartOffset) {
       this.sessionStartOffset = pos;
     }
+    this.dirtyProgress = true;
     this._advanceCursor(pos);
     this._emitMetrics();
   }
@@ -630,62 +678,30 @@ export class TypingEngine {
     span.classList.toggle("is-correct", state === 1);
   }
 
-  _syncWrongRunDom() {
-    const caretSpan = this.spanMap.get(this.cursor);
-    if (this.wrongBuffer.length === 0 || !caretSpan || !caretSpan.parentNode) {
-      if (this.wrongRunEl) {
-        this.wrongRunEl.remove();
-        this.wrongRunEl = null;
-      }
-      return;
-    }
-
-    if (!this.wrongRunEl) {
-      this.wrongRunEl = document.createElement("span");
-      this.wrongRunEl.className = "wrong-run";
-    }
-
-    const frag = document.createDocumentFragment();
-    for (const wch of this.wrongBuffer) {
-      const span = document.createElement("span");
-      span.className = "ch is-wrong-inserted";
-      if (wch === " ") {
-        span.classList.add("is-wrong-space");
-        span.textContent = "·";
-      } else if (wch === "\n") {
-        span.classList.add("is-wrong-space");
-        span.textContent = "↵";
-      } else if (wch === "\t") {
-        span.classList.add("is-wrong-space");
-        span.textContent = "→";
-      } else {
-        span.textContent = wch;
-      }
-      frag.appendChild(span);
-    }
-    this.wrongRunEl.replaceChildren(frag);
-
-    if (this.wrongRunEl.nextSibling !== caretSpan) {
-      caretSpan.parentNode.insertBefore(this.wrongRunEl, caretSpan);
+  _syncPendingErrorDom() {
+    const span = this.spanMap.get(this.cursor);
+    if (!span) return;
+    if (this.pendingError !== null) {
+      span.classList.add("is-wrong-slot");
+      span.setAttribute("data-wrong", this.pendingError.overlay);
+    } else {
+      span.classList.remove("is-wrong-slot");
+      span.removeAttribute("data-wrong");
     }
   }
 
   _advanceCursor(newCursor) {
     this.cursor = Math.max(0, Math.min(newCursor, this.text.length));
-    const didReRender = this._renderWindow(false);
-    if (!didReRender) {
-      this._syncWrongRunDom();
-    }
+    this._renderWindow(false);
     this._scheduleCaretUpdate(false);
     this._scrollCaretIntoView();
 
     this._keystrokesSinceSave += 1;
     if (this._keystrokesSinceSave >= 5) {
-      this._keystrokesSinceSave = 0;
-      this._emitProgress(false, false);
+      this.flushProgress(false);
     } else {
       if (this._saveTimer) clearTimeout(this._saveTimer);
-      this._saveTimer = window.setTimeout(() => this._emitProgress(false, false), 1400);
+      this._saveTimer = window.setTimeout(() => this.flushProgress(false), 1200);
     }
   }
 
@@ -693,7 +709,6 @@ export class TypingEngine {
     if (!this.paragraphs.length) {
       this.viewportEl.innerHTML = "<p class='para-block is-active'>This chapter has no text.</p>";
       this.spanMap.clear();
-      this.wrongRunEl = null;
       return true;
     }
 
@@ -718,7 +733,6 @@ export class TypingEngine {
 
     this.renderedWindowKey = windowKey;
     this.spanMap.clear();
-    this.wrongRunEl = null;
     const frag = document.createDocumentFragment();
 
     for (let p = pStart; p <= pEnd; p++) {
@@ -764,14 +778,14 @@ export class TypingEngine {
     }
 
     this.viewportEl.replaceChildren(frag);
-    this._syncWrongRunDom();
+    this._syncPendingErrorDom();
     this._scheduleCaretUpdate(true);
     this._scrollCaretIntoView(true);
     return true;
   }
 
   _scrollCaretIntoView(instant = false) {
-    const caretEl = this.spanMap.get(this.cursor);
+    const caretEl = this.spanMap.get(Math.min(this.cursor, Math.max(0, this.text.length - 1)));
     if (!caretEl) return;
     const stageRect = this.stageEl.getBoundingClientRect();
     const caretRect = caretEl.getBoundingClientRect();
@@ -796,7 +810,6 @@ export class TypingEngine {
     const activeSeconds = liveActiveMs / 1000;
     const minutes = Math.max(activeSeconds / 60, 1 / 60);
 
-    // Net WPM counts only the correctly typed characters that remain in the final text
     const remainingCorrectChars = Math.max(0, this.cursor - this.sessionStartOffset);
     const wpm = remainingCorrectChars > 0 ? (remainingCorrectChars / 5) / minutes : 0;
     const rawWpm = this.charsTyped > 0 ? (this.charsTyped / 5) / minutes : 0;
@@ -815,7 +828,6 @@ export class TypingEngine {
       rawWpm: Math.round(rawWpm * 10) / 10,
       accuracy: Math.round(accuracy * 10) / 10,
       progressPct: Math.min(100, Math.round(pct * 10) / 10),
-      // Only the correctly typed prefix is saved
       charOffset: this.cursor,
       missedKeys: { ...this.missedKeys },
       missedWords: { ...this.missedWords },
@@ -828,20 +840,19 @@ export class TypingEngine {
   }
 
   _emitProgress(completed, silent) {
-    // Only the correctly typed prefix (this.cursor) is ever persisted
     this.callbacks.onProgress?.(this.cursor, completed, silent);
   }
 
   _checkCompletion() {
     if (
       !this.chapterCompleted &&
-      this.wrongBuffer.length === 0 &&
+      this.pendingError === null &&
       this.text.length > 0 &&
       this.cursor >= this.text.length
     ) {
       this.chapterCompleted = true;
       this._commitActiveSlice();
-      this._emitProgress(true, false);
+      this.flushProgress(true);
       this.callbacks.onChapterComplete?.(this.getSnapshot());
     }
   }

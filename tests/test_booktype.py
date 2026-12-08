@@ -116,6 +116,20 @@ class BookTypeUnitTests(unittest.TestCase):
         ch_id = book["chapters"][0]["id"]
 
         db.save_progress(book_id=book_id, chapter_index=0, char_offset=12, completed=False, db_path=self.db_path)
+        db.save_progress(book_id=book_id, chapter_index=1, char_offset=5, completed=False, db_path=self.db_path)
+
+        # Per-chapter progress: Chapter 0 must retain offset 12 even after Chapter 1 is saved
+        book_after = db.get_book_with_chapters(book_id, db_path=self.db_path)
+        self.assertEqual(book_after["chapters"][0]["char_offset"], 12)
+        self.assertEqual(book_after["chapters"][1]["char_offset"], 5)
+
+        recent = db.list_recent_positions(20, db_path=self.db_path)
+        self.assertEqual(len(recent), 2)
+        self.assertEqual(recent[0]["chapter_index"], 1)
+        self.assertEqual(recent[1]["chapter_index"], 0)
+        self.assertEqual(recent[1]["char_offset"], 12)
+        self.assertTrue(len(recent[1]["snippet"]) > 0)
+
         db.record_session(
             book_id=book_id,
             chapter_id=ch_id,
@@ -141,6 +155,7 @@ class BookTypeUnitTests(unittest.TestCase):
         exported = db.export_all_data(db_path=self.db_path)
         self.assertEqual(len(exported["books"]), 1)
         self.assertEqual(len(exported["sessions"]), 1)
+        self.assertEqual(len(exported["recent_positions"]), 2)
 
         # Import into fresh DB
         db2_path = Path(self.tmp_dir.name) / "test2.db"
@@ -149,7 +164,9 @@ class BookTypeUnitTests(unittest.TestCase):
         self.assertEqual(summary["books"], 1)
         self.assertEqual(summary["sessions"], 1)
         restored_book = db.get_book_with_chapters(book_id, db_path=db2_path)
-        self.assertEqual(restored_book["current_char_offset"], 12)
+        self.assertEqual(restored_book["chapters"][0]["char_offset"], 12)
+        self.assertEqual(restored_book["chapters"][1]["char_offset"], 5)
+        self.assertEqual(len(db.list_recent_positions(20, db_path=db2_path)), 2)
         restored_stats = db.get_history_stats(db_path=db2_path)
         self.assertEqual(restored_stats["key_stats"][0]["wrong_keys"], {"r": 2})
 

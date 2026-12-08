@@ -51,6 +51,7 @@
             <p class="section-desc">Pick a book to type chapter by chapter. Progress saves locally on every pause and keystroke.</p>
           </div>
           <div class="section-actions">
+            <button id="library-resume-btn" class="btn btn-primary" type="button">Resume where I left off</button>
             <button id="btn-seed-classics" class="btn btn-ghost hidden" type="button">Load Starter Classics</button>
             <button class="btn btn-secondary" data-nav="browse" type="button">+ Add Book</button>
           </div>
@@ -64,6 +65,16 @@
             <button class="btn btn-secondary" data-nav="browse" type="button">Search Gutenberg or Upload</button>
           </div>
         </div>
+
+        <section id="library-recent-section" class="panel recent-positions-panel">
+          <div class="section-header recent-header">
+            <div>
+              <h2 class="panel-title">Recent Positions</h2>
+              <p class="panel-desc">Your last 20 typing spots across books and chapters.</p>
+            </div>
+          </div>
+          <div id="library-recent-list" class="recent-positions-list"></div>
+        </section>
       </div>
     </main>
 
@@ -164,6 +175,7 @@
 
           <div class="reader-right">
             <span id="idle-badge" class="idle-badge hidden">Paused (idle)</span>
+            <button id="reader-resume-btn" class="btn btn-ghost btn-sm" type="button" title="Jump to most recent typing position">Resume where I left off</button>
             <button id="reader-pause-btn" class="btn btn-ghost btn-sm" type="button" title="Pause menu (Esc)">Esc · Menu</button>
           </div>
         </div>
@@ -294,16 +306,21 @@
 
     <!-- MODAL: PAUSE MENU (Esc) -->
     <div id="pause-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pause-modal-title">
-      <div class="modal-card modal-sm">
+      <div class="modal-card modal-md">
         <h2 id="pause-modal-title" class="modal-title">Session Paused</h2>
         <p id="pause-modal-sub" class="modal-sub"></p>
         <div class="pause-menu-actions">
           <button id="pause-resume-btn" class="btn btn-primary" type="button">Resume Typing (Esc)</button>
+          <button id="pause-resume-spot-btn" class="btn btn-secondary" type="button">Resume where I left off</button>
           <button id="pause-chapters-btn" class="btn btn-secondary" type="button">Chapter List</button>
           <button id="pause-settings-btn" class="btn btn-secondary" type="button">Typing Settings</button>
           <button id="pause-finish-btn" class="btn btn-secondary" type="button">End &amp; View Summary</button>
           <button id="pause-stats-btn" class="btn btn-ghost" type="button">History &amp; Stats</button>
           <button id="pause-library-btn" class="btn btn-ghost" type="button">Save &amp; Back to Library</button>
+        </div>
+        <div class="pause-recent-wrap">
+          <h3 class="pause-recent-title">Recent Positions</h3>
+          <div id="pause-recent-list" class="recent-positions-list recent-positions-compact"></div>
         </div>
       </div>
     </div>

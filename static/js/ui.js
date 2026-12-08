@@ -1,6 +1,7 @@
 /**
  * BookType UI Controller
- * Coordinates library, Gutendex/upload, reader studio, pause/summary/settings modals, and stats.
+ * Coordinates library, Gutendex/upload, reader studio, pause/summary/settings modals,
+ * recent positions history, undo chapter-switch toast, URL hash routing, and stats.
  */
 
 import { TypingEngine } from "./engine.js";
@@ -15,6 +16,7 @@ const FONT_STACKS = {
 const state = {
   view: "library",
   books: [],
+  recentPositions: [],
   settings: {
     case_sensitive: true,
     normalize_punctuation: true,
@@ -35,16 +37,44 @@ const state = {
 };
 
 let engine = null;
+let undoToastEl = null;
 
-function showToast(message, isError = false) {
+function showToast(message, isError = false, options = {}) {
   const container = document.getElementById("toast-container");
+  const { actionLabel = null, onAction = null, durationMs = 3800, replaceUndo = false } = options;
+  if (replaceUndo && undoToastEl) {
+    undoToastEl.remove();
+    undoToastEl = null;
+  }
+
   const el = document.createElement("div");
   el.className = `toast ${isError ? "is-error" : ""}`;
-  el.textContent = message;
+
+  const msgSpan = document.createElement("span");
+  msgSpan.textContent = message;
+  el.appendChild(msgSpan);
+
+  let timerId = null;
+  if (actionLabel && typeof onAction === "function") {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-primary btn-sm toast-action-btn";
+    btn.textContent = actionLabel;
+    btn.addEventListener("click", async () => {
+      if (timerId) clearTimeout(timerId);
+      el.remove();
+      if (undoToastEl === el) undoToastEl = null;
+      await onAction();
+    });
+    el.appendChild(btn);
+    if (replaceUndo) undoToastEl = el;
+  }
+
   container.appendChild(el);
-  window.setTimeout(() => {
+  timerId = window.setTimeout(() => {
     el.remove();
-  }, 3800);
+    if (undoToastEl === el) undoToastEl = null;
+  }, durationMs);
 }
 
 async function apiJson(url, options = {}) {
@@ -61,6 +91,37 @@ async function apiJson(url, options = {}) {
   return data;
 }
 
+function parseHashRoute() {
+  const raw = (window.location.hash || "").replace(/^#/, "");
+  if (!raw) return null;
+  if (raw === "library" || raw === "browse" || raw === "stats") {
+    return { view: raw };
+  }
+  const params = new URLSearchParams(raw);
+  const bookId = Number(params.get("book"));
+  const ch = Number(params.get("ch"));
+  const pos = Number(params.get("pos"));
+  if (Number.isInteger(bookId) && bookId > 0) {
+    return {
+      view: "reader",
+      bookId,
+      chapterIndex: Number.isInteger(ch) && ch >= 0 ? ch : 0,
+      charOffset: Number.isInteger(pos) && pos >= 0 ? pos : null,
+    };
+  }
+  return null;
+}
+
+function setUrlHash(hashStr, push = false) {
+  const target = hashStr.startsWith("#") ? hashStr : `#${hashStr}`;
+  if (window.location.hash === target) return;
+  if (push) {
+    window.history.pushState(null, "", target);
+  } else {
+    window.history.replaceState(null, "", target);
+  }
+}
+
 function applyAppearanceSettings(settings) {
   const theme = settings.theme || "sepia";
   document.documentElement.setAttribute("data-theme", theme);
@@ -72,7 +133,6 @@ function applyAppearanceSettings(settings) {
     viewport.style.setProperty("--reader-line-height", String(settings.line_spacing || 1.75));
   }
 
-  // Sync Settings modal controls
   document.getElementById("set-case-sensitive").checked = settings.case_sensitive !== false;
   document.getElementById("set-normalize-punct").checked = settings.normalize_punctuation !== false;
   document.getElementById("set-show-caret").checked = settings.show_caret !== false;
@@ -114,7 +174,7 @@ async function saveSettingPatch(patch) {
   }
 }
 
-async function switchView(nextView) {
+async function switchView(nextView, { pushHistory = true } = {}) {
   if (state.view === "reader" && nextView !== "reader") {
     await flushReaderStateOnLeave();
   }
@@ -130,6 +190,10 @@ async function switchView(nextView) {
     btn.classList.toggle("is-active", btn.dataset.nav === nextView);
   });
 
+  if (nextView !== "reader" && pushHistory) {
+    setUrlHash(`#${nextView}`, true);
+  }
+
   if (nextView === "library") {
     await loadLibrary();
   } else if (nextView === "browse" && !state.gutendexLoadedOnce) {
@@ -141,7 +205,7 @@ async function switchView(nextView) {
   }
 }
 
-/* ---------- Library ---------- */
+/* ---------- Library & Recent Positions ---------- */
 
 function formatSourceLabel(source) {
   if (source === "gutenberg") return "Project Gutenberg";
@@ -164,10 +228,72 @@ function formatRelativeDate(isoStr) {
   return d.toLocaleDateString();
 }
 
+function renderRecentPositionsList(containerEl, onResumeSelected) {
+  const list = state.recentPositions || [];
+  if (!list.length) {
+    containerEl.innerHTML = `<p class="status-inline">No typing positions recorded yet. Start typing any chapter to record spots here.</p>`;
+    return;
+  }
+
+  containerEl.innerHTML = list
+    .slice(0, 20)
+    .map(
+      (rp) => `
+      <div class="recent-pos-row">
+        <div class="recent-pos-info">
+          <div class="recent-pos-title">${escapeHtml(rp.book_title)} · ${escapeHtml(rp.chapter_title)} (${rp.percent_complete}%)</div>
+          <div class="recent-pos-snippet">${escapeHtml(rp.snippet || "Start of chapter")}</div>
+          <div class="recent-pos-time">${escapeHtml(formatRelativeDate(rp.updated_at))} · char ${rp.char_offset}</div>
+        </div>
+        <button class="btn btn-secondary btn-sm" data-resume-pos-book="${rp.book_id}" data-resume-pos-ch="${rp.chapter_index}" data-resume-pos-off="${rp.char_offset}" type="button">Resume</button>
+      </div>
+    `
+    )
+    .join("");
+
+  containerEl.querySelectorAll("[data-resume-pos-book]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const bookId = Number(btn.dataset.resumePosBook);
+      const chIdx = Number(btn.dataset.resumePosCh);
+      const off = Number(btn.dataset.resumePosOff);
+      if (onResumeSelected) onResumeSelected();
+      await openBook(bookId, chIdx, off, { pushHistory: true });
+    });
+  });
+}
+
+async function resumeWhereLeftOff() {
+  if (!state.recentPositions.length) {
+    try {
+      const rpRes = await apiJson("/api/recent-positions");
+      state.recentPositions = rpRes.recent_positions || [];
+    } catch {
+      // ignore
+    }
+  }
+
+  const latest = state.recentPositions[0];
+  if (latest) {
+    document.getElementById("pause-modal").classList.add("hidden");
+    await openBook(latest.book_id, latest.chapter_index, latest.char_offset, { pushHistory: true });
+    return;
+  }
+
+  const fallbackBook = state.books.find((b) => Boolean(b.last_read_at)) || state.books[0];
+  if (fallbackBook) {
+    document.getElementById("pause-modal").classList.add("hidden");
+    await openBook(fallbackBook.id, null, null, { pushHistory: true });
+    return;
+  }
+
+  showToast("No books in your library yet.", true);
+}
+
 async function loadLibrary() {
   try {
     const data = await apiJson("/api/books");
     state.books = data.books || [];
+    state.recentPositions = data.recent_positions || [];
     if (data.settings) {
       state.settings = data.settings;
       applyAppearanceSettings(state.settings);
@@ -183,6 +309,9 @@ function renderLibrary() {
   const emptyEl = document.getElementById("library-empty");
   const continueSec = document.getElementById("continue-section");
   const seedTopBtn = document.getElementById("btn-seed-classics");
+  const recentListEl = document.getElementById("library-recent-list");
+
+  renderRecentPositionsList(recentListEl);
 
   if (!state.books.length) {
     grid.innerHTML = "";
@@ -359,7 +488,6 @@ function renderGutendexResults(data) {
   listEl.querySelectorAll("[data-import-gutenberg]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const gid = Number(btn.dataset.importGutenberg);
-      const orig = btn.textContent;
       btn.disabled = true;
       btn.textContent = "Downloading…";
       try {
@@ -395,11 +523,11 @@ function renderGutendexResults(data) {
 
 /* ---------- Reader & Typing ---------- */
 
-async function openBook(bookId, chapterIndexOverride = null) {
+async function openBook(bookId, chapterIndexOverride = null, charOffsetOverride = null, options = {}) {
+  const { pushHistory = true } = options;
   try {
     const bookRes = await apiJson(`/api/books/${bookId}`);
     const book = bookRes.book;
-    state.activeBook = book;
 
     const targetChapter =
       chapterIndexOverride !== null ? chapterIndexOverride : book.current_chapter_index || 0;
@@ -408,19 +536,16 @@ async function openBook(bookId, chapterIndexOverride = null) {
     state.activeBook = chRes.book;
     state.sessionRecordedForCurrentRun = false;
 
-    const startOffset =
-      chapterIndexOverride !== null && chapterIndexOverride !== book.current_chapter_index
-        ? 0
-        : book.current_char_offset || 0;
+    const savedChapterOffset = state.activeChapter.char_offset || 0;
+    const rawOffset = charOffsetOverride !== null ? charOffsetOverride : savedChapterOffset;
+    const initialOffset = rawOffset >= state.activeChapter.content.length ? 0 : rawOffset;
 
     renderReaderChrome();
-    await switchView("reader");
+    await switchView("reader", { pushHistory: false });
+    setUrlHash(`#book=${bookId}&ch=${targetChapter}&pos=${initialOffset}`, pushHistory);
 
-    // If user already completed 100% of this chapter earlier, reset to 0 on explicit re-open
-    const initialOffset = startOffset >= state.activeChapter.content.length ? 0 : startOffset;
     engine.loadChapter(state.activeChapter.content, initialOffset, state.settings);
 
-    // Hide chapter sidebar by default on narrow screens
     if (window.innerWidth < 900) {
       document.getElementById("chapter-sidebar").classList.add("is-collapsed");
     }
@@ -441,34 +566,73 @@ function renderReaderChrome() {
 
   const listEl = document.getElementById("chapter-list");
   listEl.innerHTML = (book.chapters || [])
-    .map(
-      (c) => `
+    .map((c) => {
+      const charCount = Math.max(c.char_count || 0, 1);
+      const pct = c.completed ? 100 : Math.min(100, Math.round(((c.char_offset || 0) / charCount) * 100));
+      const isLastTyped = Boolean(book.last_read_at) && c.chapter_index === book.current_chapter_index;
+      return `
       <button class="chapter-item ${c.chapter_index === ch.chapter_index ? "is-active" : ""}" data-jump-chapter="${c.chapter_index}" type="button">
         <span>${escapeHtml(c.title)}</span>
-        ${c.completed ? `<span class="chapter-check" title="Completed">✓</span>` : ""}
+        <span class="chapter-meta-right">
+          ${isLastTyped ? `<span class="chapter-last-badge" title="Last typed chapter">Last position</span>` : ""}
+          <span class="chapter-pct">${pct}%</span>
+          ${c.completed ? `<span class="chapter-check" title="Completed">✓</span>` : ""}
+        </span>
       </button>
-    `
-    )
+    `;
+    })
     .join("");
 
   listEl.querySelectorAll("[data-jump-chapter]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const idx = Number(btn.dataset.jumpChapter);
       if (idx === state.activeChapter?.chapter_index) return;
+
+      const hadActiveSpot = Boolean(
+        state.activeBook &&
+          state.activeChapter &&
+          (engine.hasTypedInSession || engine.cursor > 0)
+      );
+      const prevSpot = hadActiveSpot
+        ? {
+            bookId: state.activeBook.id,
+            chapterIndex: state.activeChapter.chapter_index,
+            chapterTitle: state.activeChapter.title,
+            charOffset: engine.cursor,
+          }
+        : null;
+
       await flushReaderStateOnLeave();
-      await openBook(state.activeBook.id, idx);
+      await openBook(state.activeBook.id, idx, null, { pushHistory: true });
+
+      if (prevSpot) {
+        const openedTitle = state.activeChapter?.title || `Chapter ${idx + 1}`;
+        showToast(`Opened ${openedTitle}.`, false, {
+          durationMs: 10000,
+          replaceUndo: true,
+          actionLabel: `Return to ${prevSpot.chapterTitle}`,
+          onAction: async () => {
+            await openBook(prevSpot.bookId, prevSpot.chapterIndex, prevSpot.charOffset, { pushHistory: true });
+          },
+        });
+      }
     });
   });
 }
 
 async function persistProgress(charOffset, completed = false, useBeacon = false) {
   if (!state.activeBook || !state.activeChapter) return;
-  const url = `/api/books/${state.activeBook.id}/progress`;
+  const bookId = state.activeBook.id;
+  const chapterIndex = state.activeChapter.chapter_index;
+  const url = `/api/books/${bookId}/progress`;
   const payload = JSON.stringify({
-    chapter_index: state.activeChapter.chapter_index,
+    chapter_index: chapterIndex,
     char_offset: charOffset,
     completed,
   });
+
+  // Update URL hash in place without pushing history for every few keystrokes
+  setUrlHash(`#book=${bookId}&ch=${chapterIndex}&pos=${charOffset}`, false);
 
   if (useBeacon && navigator.sendBeacon) {
     navigator.sendBeacon(url, new Blob([payload], { type: "application/json" }));
@@ -476,11 +640,25 @@ async function persistProgress(charOffset, completed = false, useBeacon = false)
   }
 
   try {
-    await fetch(url, {
+    const res = await apiJson(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: payload,
     });
+    if (res.recent_positions) {
+      state.recentPositions = res.recent_positions;
+    }
+    if (state.activeBook) {
+      state.activeBook.current_chapter_index = chapterIndex;
+      state.activeBook.current_char_offset = charOffset;
+      state.activeBook.last_read_at = res.progress?.last_read_at || new Date().toISOString();
+      const chEntry = state.activeBook.chapters?.find((c) => c.chapter_index === chapterIndex);
+      if (chEntry) {
+        chEntry.char_offset = charOffset;
+        if (completed) chEntry.completed = 1;
+      }
+      renderReaderChrome();
+    }
   } catch {
     // Non-fatal on background save
   }
@@ -528,13 +706,16 @@ async function recordCurrentSession(snapshot, useBeacon = false) {
 async function flushReaderStateOnLeave(useBeacon = false) {
   if (!engine || !state.activeBook || !state.activeChapter) return;
   const snap = engine.getSnapshot();
-  await persistProgress(snap.charOffset, engine.chapterCompleted, useBeacon);
+  if (engine.dirtyProgress || engine.chapterCompleted) {
+    engine.dirtyProgress = false;
+    await persistProgress(snap.charOffset, engine.chapterCompleted, useBeacon);
+  }
   if (snap.charsTyped >= 5 && !state.sessionRecordedForCurrentRun) {
     await recordCurrentSession(snap, useBeacon);
   }
 }
 
-function openPauseModal() {
+async function openPauseModal() {
   if (state.view !== "reader") return;
   const modal = document.getElementById("pause-modal");
   const isOpen = !modal.classList.contains("hidden");
@@ -544,10 +725,24 @@ function openPauseModal() {
   }
   engine.setMenuPaused(true);
   const snap = engine.getSnapshot();
-  persistProgress(snap.charOffset, false);
+  if (engine.dirtyProgress) {
+    engine.dirtyProgress = false;
+    await persistProgress(snap.charOffset, false);
+  }
   document.getElementById("pause-modal-sub").textContent = `${state.activeBook?.title || ""} · ${
     state.activeChapter?.title || ""
   } (${snap.progressPct}%)`;
+
+  try {
+    const rp = await apiJson("/api/recent-positions");
+    state.recentPositions = rp.recent_positions || state.recentPositions;
+  } catch {
+    // keep cached recentPositions
+  }
+  renderRecentPositionsList(document.getElementById("pause-recent-list"), () => {
+    modal.classList.add("hidden");
+  });
+
   modal.classList.remove("hidden");
   document.getElementById("pause-resume-btn").focus();
 }
@@ -572,6 +767,7 @@ function renderTopChips(containerEl, mapObj, emptyLabel) {
 
 async function showSessionSummary(snapshot, isChapterComplete) {
   engine.setMenuPaused(true);
+  engine.dirtyProgress = false;
   await persistProgress(snapshot.charOffset, isChapterComplete);
   await recordCurrentSession(snapshot);
 
@@ -617,13 +813,37 @@ async function loadStats() {
   }
 }
 
+/* ---------- Hash Route Handling ---------- */
+
+async function handleHashNavigation() {
+  const route = parseHashRoute();
+  if (!route) return;
+  if (route.view === "reader") {
+    const sameSpot =
+      state.view === "reader" &&
+      state.activeBook?.id === route.bookId &&
+      state.activeChapter?.chapter_index === route.chapterIndex &&
+      (route.charOffset === null || engine?.cursor === route.charOffset);
+    if (!sameSpot) {
+      await flushReaderStateOnLeave();
+      await openBook(route.bookId, route.chapterIndex, route.charOffset, { pushHistory: false });
+    }
+  } else if (route.view !== state.view) {
+    await switchView(route.view, { pushHistory: false });
+  }
+}
+
 /* ---------- Initialization ---------- */
 
 function bindEvents() {
-  // Navigation
   document.querySelectorAll("[data-nav]").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.nav));
   });
+
+  // Always-visible "Resume where I left off" buttons
+  document.getElementById("library-resume-btn").addEventListener("click", resumeWhereLeftOff);
+  document.getElementById("reader-resume-btn").addEventListener("click", resumeWhereLeftOff);
+  document.getElementById("pause-resume-spot-btn").addEventListener("click", resumeWhereLeftOff);
 
   // Seed classics buttons
   document.getElementById("btn-seed-classics").addEventListener("click", (e) => seedStarterClassics(e.currentTarget));
@@ -847,6 +1067,10 @@ function bindEvents() {
     }
   });
 
+  // Browser Back / Forward support via URL hash
+  window.addEventListener("hashchange", handleHashNavigation);
+  window.addEventListener("popstate", handleHashNavigation);
+
   // Persist exact position & active session on tab hide/close
   window.addEventListener("pagehide", () => {
     if (state.view === "reader") {
@@ -896,6 +1120,13 @@ async function main() {
   initEngine();
   bindEvents();
   await loadLibrary();
+
+  const initialRoute = parseHashRoute();
+  if (initialRoute?.view === "reader") {
+    await openBook(initialRoute.bookId, initialRoute.chapterIndex, initialRoute.charOffset, { pushHistory: false });
+  } else if (initialRoute?.view && initialRoute.view !== "library") {
+    await switchView(initialRoute.view, { pushHistory: false });
+  }
 }
 
 main();

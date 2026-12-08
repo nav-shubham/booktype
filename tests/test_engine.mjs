@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 
-// Minimal DOM & global shims to exercise TypingEngine directly in Node
 const rafQueue = [];
 const timeoutCalls = [];
 globalThis.window = {
@@ -26,8 +25,7 @@ globalThis.cancelAnimationFrame = () => {};
 
 function flushRaf() {
   while (rafQueue.length) {
-    const fn = rafQueue.shift();
-    fn();
+    rafQueue.shift()();
   }
 }
 
@@ -62,12 +60,12 @@ class MockElement {
     this.classList = new MockClassList();
     this.style = {};
     this.dataset = {};
+    this.attrs = {};
     this.children = [];
     this.parentNode = null;
     this.textContent = "";
     this.value = "";
     this.listeners = new Map();
-    this._charIndex = 0;
   }
   set className(val) {
     this.classList = new MockClassList();
@@ -77,6 +75,17 @@ class MockElement {
   }
   get className() {
     return Array.from(this.classList?.set || []).join(" ");
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k === "data-wrong") this.dataset.wrong = String(v);
+  }
+  getAttribute(k) {
+    return this.attrs[k] ?? null;
+  }
+  removeAttribute(k) {
+    delete this.attrs[k];
+    if (k === "data-wrong") delete this.dataset.wrong;
   }
   addEventListener(type, fn) {
     if (!this.listeners.has(type)) this.listeners.set(type, []);
@@ -101,32 +110,10 @@ class MockElement {
     this.children = [];
     for (const n of nodes) this.appendChild(n);
   }
-  insertBefore(newNode, refNode) {
-    const prevIdx = this.children.indexOf(newNode);
-    if (prevIdx !== -1) this.children.splice(prevIdx, 1);
-    newNode.parentNode = this;
-    const insertIdx = this.children.indexOf(refNode);
-    if (insertIdx === -1) this.children.push(newNode);
-    else this.children.splice(insertIdx, 0, newNode);
-    return newNode;
-  }
-  remove() {
-    if (this.parentNode) {
-      const idx = this.parentNode.children.indexOf(this);
-      if (idx !== -1) this.parentNode.children.splice(idx, 1);
-      this.parentNode = null;
-    }
-  }
-  get nextSibling() {
-    if (!this.parentNode) return null;
-    const idx = this.parentNode.children.indexOf(this);
-    return idx >= 0 && idx + 1 < this.parentNode.children.length ? this.parentNode.children[idx + 1] : null;
-  }
   get offsetWidth() {
     return 10;
   }
   getBoundingClientRect() {
-    // Deterministic geometry based on span index inside parent paragraph
     if (this.parentNode && this.parentNode.tagName === "p") {
       const idx = this.parentNode.children.indexOf(this);
       return { left: 100 + idx * 12, right: 112 + idx * 12, top: 20, height: 24, width: 12 };
@@ -151,17 +138,17 @@ const inputEl = new MockElement("textarea");
 const focusHintEl = new MockElement("div");
 const idleBadgeEl = new MockElement("div");
 
-let lastSavedOffset = -1;
+const savedOffsets = [];
 const engine = new TypingEngine(
   { stageEl, containerEl, caretEl, viewportEl, inputEl, focusHintEl, idleBadgeEl },
   {
     onProgress: (offset) => {
-      lastSavedOffset = offset;
+      savedOffsets.push(offset);
     },
   }
 );
 
-engine.loadChapter("hello world", 0, {
+engine.loadChapter("the cat\nnext", 0, {
   case_sensitive: true,
   normalize_punctuation: true,
   show_caret: true,
@@ -169,105 +156,75 @@ engine.loadChapter("hello world", 0, {
   caret_style: "bar",
 });
 flushRaf();
+
+// Opening a chapter must NOT save or overwrite progress
+assert.equal(savedOffsets.length, 0);
 assert.equal(engine.cursor, 0);
 assert.equal(caretEl.style.transform, "translate3d(-1.00px, 0.00px, 0)");
-assert.equal(caretEl.style.transition, "");
+const initialSpanCount = engine.spanMap.size;
 
-// No character span receives .is-caret class
-for (const [, sp] of engine.spanMap) {
-  assert.equal(sp.classList.contains("is-caret"), false);
-}
-
-// 1. Type "he" correctly -> single caret moves via translate3d inside rAF and removes idle blink
-inputEl.dispatchKey("h");
-inputEl.dispatchKey("e");
+// 1. Type "t" correctly -> caret moves to slot 1 ("h")
+inputEl.dispatchKey("t");
 flushRaf();
-assert.equal(engine.cursor, 2);
+assert.equal(engine.cursor, 1);
+assert.equal(caretEl.style.transform, "translate3d(11.00px, 0.00px, 0)");
+
+// 2. Press wrong key 'x' instead of 'h' -> in-place overlay data-wrong="x", no extra span inserted, caret glides past slot 1!
+inputEl.dispatchKey("x");
+flushRaf();
+assert.equal(engine.spanMap.size, initialSpanCount);
+assert.equal(engine.cursor, 1);
+const hSpan = engine.spanMap.get(1);
+assert.equal(hSpan.classList.contains("is-wrong-slot"), true);
+assert.equal(hSpan.getAttribute("data-wrong"), "x");
+assert.equal(hSpan.textContent, "h"); // original text preserved for zero layout shift
 assert.equal(caretEl.style.transform, "translate3d(23.00px, 0.00px, 0)");
-assert.equal(caretEl.classList.contains("is-idle-blink"), false);
 
-// Simulate 500ms idle timer firing -> blink class turns on
-const latestBlink = [...timeoutCalls].reverse().find((t) => t.ms === 500 && !t.cleared);
-assert.ok(latestBlink);
-latestBlink.fn();
-assert.equal(caretEl.classList.contains("is-idle-blink"), true);
-
-// 2. Type wrong space -> visible red marker "·", cursor stays at 2, caret moves forward past "·" and stops blinking
-inputEl.dispatchKey(" ");
+// 3. Further keys while pending error are ignored visually (no pile-up), but counted as errors in stats
+inputEl.dispatchKey("y");
+inputEl.dispatchKey("h"); // even pressing expected key while error pending does not advance
 flushRaf();
-assert.equal(engine.cursor, 2);
-assert.equal(caretEl.classList.contains("is-idle-blink"), false);
-assert.deepEqual(engine.wrongBuffer, [" "]);
-assert.equal(engine.wrongRunEl.children[0].textContent, "·");
-assert.equal(engine.wrongRunEl.children[0].classList.contains("is-wrong-space"), true);
-assert.equal(caretEl.style.transform, "translate3d(35.00px, 0.00px, 0)");
+assert.equal(hSpan.getAttribute("data-wrong"), "x");
+assert.equal(engine.cursor, 1);
+assert.equal(engine.errors, 3);
+assert.equal(engine.charsTyped, 4);
+assert.equal(engine.getSnapshot().charOffset, 1); // only correctly typed prefix saved
 
-// 3. Even pressing expected 'l' while wrongBuffer non-empty appends to wrongBuffer & blocks progress
-inputEl.dispatchKey("l");
-flushRaf();
-assert.equal(engine.cursor, 2);
-assert.deepEqual(engine.wrongBuffer, [" ", "l"]);
-
-// 4. Backspace deletes most recent wrong char first
-inputEl.dispatchKey("Backspace");
-flushRaf();
-assert.deepEqual(engine.wrongBuffer, [" "]);
-assert.equal(engine.cursor, 2);
-
-// 5. Pile up errors up to 10 extra (11 total), remaining keys ignored
-for (let i = 0; i < 15; i++) {
-  inputEl.dispatchKey("x");
-}
-assert.equal(engine.wrongBuffer.length, 11);
-assert.equal(engine.errors, 12);
-assert.equal(engine.charsTyped, 14);
-
-// 6. Saved position only persists correctly typed prefix (cursor = 2)
-assert.equal(engine.getSnapshot().charOffset, 2);
-assert.equal(lastSavedOffset, 0);
-
-// 7. Ctrl+Backspace removes the entire wrong run at once without touching "he"
+// 4. Ctrl+Backspace behaves same as Backspace for single pending error -> removes red overlay & glides caret back
 inputEl.dispatchKey("Backspace", { ctrlKey: true });
 flushRaf();
-assert.deepEqual(engine.wrongBuffer, []);
-assert.equal(engine.wrongRunEl, null);
-assert.equal(engine.cursor, 2);
-assert.equal(caretEl.style.transform, "translate3d(23.00px, 0.00px, 0)");
+assert.equal(hSpan.classList.contains("is-wrong-slot"), false);
+assert.equal(hSpan.getAttribute("data-wrong"), null);
+assert.equal(engine.cursor, 1);
+assert.equal(caretEl.style.transform, "translate3d(11.00px, 0.00px, 0)");
 
-// 8. Switch caret style & smooth_caret toggle
-engine.applySettings({
-  case_sensitive: true,
-  normalize_punctuation: true,
-  show_caret: true,
-  smooth_caret: false,
-  caret_style: "underline",
-});
+// 5. Press Space over letter 'h' -> shows "·" marker on that slot
+inputEl.dispatchKey(" ");
 flushRaf();
-assert.equal(containerEl.classList.contains("no-glide"), true);
-assert.equal(caretEl.classList.contains("style-underline"), true);
-assert.equal(caretEl.style.height, "2.5px");
-assert.equal(caretEl.style.transform, "translate3d(24.00px, 21.50px, 0)");
-
-// 9. Now finish "llo" correctly
-inputEl.dispatchKey("l");
-inputEl.dispatchKey("l");
-inputEl.dispatchKey("o");
-assert.equal(engine.cursor, 5);
-
-const snap = engine.getSnapshot();
-assert.equal(snap.charsTyped, 17);
-assert.equal(snap.correctChars, 5);
-assert.equal(snap.remainingCorrectChars, 5);
-assert.equal(snap.errors, 12);
-assert.equal(snap.accuracy, Number(((5 / 17) * 100).toFixed(1)));
-assert.equal(snap.missedKeys["l → Space"], 1);
-assert.equal(snap.missedKeys["l → x"], 10);
-assert.equal(snap.keyAttempts["l"].wrong_keys["Space"], 1);
-assert.equal(snap.keyAttempts["l"].wrong_keys["x"], 10);
-
-// 10. Backspacing a correct char reduces remainingCorrectChars
+assert.equal(hSpan.getAttribute("data-wrong"), "·");
 inputEl.dispatchKey("Backspace");
-assert.equal(engine.cursor, 4);
-assert.equal(engine.getSnapshot().remainingCorrectChars, 4);
+flushRaf();
+assert.equal(hSpan.getAttribute("data-wrong"), null);
+
+// 6. Type "he ca" (cursor advances to 6; autosaves every 5 correct advances!)
+for (const ch of "he ca") inputEl.dispatchKey(ch);
+flushRaf();
+assert.equal(engine.cursor, 6);
+assert.deepEqual(savedOffsets, [5]); // saved on 5th correct advance ("t" + "h" + "e" + " " + "c")
+
+// 7. Press wrong key 'z' over space at index 3? Test space slot and paragraph break slot:
+// Finish "t" -> now cursor is at 7 ('\n' paragraph break)
+inputEl.dispatchKey("t");
+flushRaf();
+assert.equal(engine.cursor, 7);
+inputEl.dispatchKey("z"); // wrong key on paragraph break -> red "↵" marker
+flushRaf();
+const brSpan = engine.spanMap.get(7);
+assert.equal(brSpan.classList.contains("is-wrong-slot"), true);
+assert.equal(brSpan.getAttribute("data-wrong"), "↵");
+inputEl.dispatchKey("Backspace");
+inputEl.dispatchKey("Enter");
+flushRaf();
+assert.equal(engine.cursor, 8);
 
 console.log("JS_ENGINE_TESTS_PASSED");
